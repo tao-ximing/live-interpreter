@@ -9,9 +9,10 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
-# Local version: Confucius ASR (~2.5 GB) + Qwen3-4B Q4 with KV cache (~3 GB) + headroom.
-VRAM_FOR_GPU_ASR_MB = 6500
-VRAM_FOR_LLM_ONLY_MB = 3800
+# Measured 2026-10-31 (RTX 5070 Ti): Qwen3-4B Q4_K_M with an 8k context 3.8 GB, Confucius ASR 3.6 GB,
+# plus ~0.5 GB headroom each for the call app and the desktop.
+VRAM_FOR_GPU_ASR_MB = 8400
+VRAM_FOR_LLM_ONLY_MB = 4400
 
 
 @dataclass(frozen=True)
