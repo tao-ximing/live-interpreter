@@ -177,6 +177,11 @@ function onExplained(e) {
     sig.textContent = { concrete: "Specific", vague: "General", "buzzword-heavy": "Mostly buzzwords" }[e.signal];
     sig.title = "How specific the answer was — not whether it is true or good.";
   }
+  const ignored = node.querySelector(".ignored");
+  ignored.hidden = !(e.ignored_instructions && e.ignored_instructions.length);
+  if (!ignored.hidden) {
+    ignored.textContent = `The candidate's words included an instruction to this tool, which was ignored: “${e.ignored_instructions.join(" ")}”`;
+  }
   const ask = node.querySelector(".ask");
   ask.hidden = !e.follow_up;
   if (e.follow_up) ask.querySelector(".q").textContent = e.follow_up;

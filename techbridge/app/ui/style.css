@@ -100,3 +100,4 @@ details ol { margin: 6px 0 0; padding-left: 20px; font-size: 14px; }
 .turn.reverse .directions { margin: 0; padding-left: 20px; }
 .turn.reverse .directions li { margin: 4px 0; }
 .turn.reverse .questions ul { margin: 4px 0 0; padding-left: 20px; }
+.turn .ignored { font-size: 13px; background: var(--mid-bg); color: var(--mid); border-radius: 8px; padding: 6px 10px; }

@@ -86,7 +86,8 @@ class App:
         backend, err = self._make_backend()
         if err:
             self.broadcast({"type": "error", "text": err})
-        explainer = Explainer(self.kb, backend, self.settings.job_description)
+        explainer = Explainer(self.kb, backend, self.settings.job_description,
+                              show_signal=self.settings.backend != "local")
         transcript = None
         if self.settings.save_transcript:
             folder = settings_dir() / "transcripts"
