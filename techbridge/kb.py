@@ -37,7 +37,13 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-CONCEPTS_PATH = Path(__file__).resolve().parent / "data" / "concepts.jsonl"
+CONCEPTS_PATH = Path(__file__).resolve().parent / "data" / "concepts.jsonl"   # gold-derived, local only
+CARDS_PATH = Path(__file__).resolve().parent / "data" / "cards.jsonl"         # own wording, shipped
+
+
+def app_cards_path() -> Path:
+    """The KB the app uses: our own card texts when present, else the local gold-derived file."""
+    return CARDS_PATH if CARDS_PATH.exists() else CONCEPTS_PATH
 
 _REQUIRED = ("id", "concept", "kind", "aliases", "mishearings", "plain_definition", "analogy")
 _SEP = re.compile(r"[\s-]+")

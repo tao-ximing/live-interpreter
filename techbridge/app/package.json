@@ -1,0 +1,14 @@
+{
+  "name": "techbridge-app",
+  "private": true,
+  "version": "0.1.0",
+  "description": "TechBridge desktop shell (Tauri 2). The UI is plain HTML/JS in ui/; the engine is the Python sidecar.",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "icon": "tauri icon src-tauri/icons/source.png"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.3"
+  }
+}

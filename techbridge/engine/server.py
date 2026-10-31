@@ -31,7 +31,7 @@ from websockets.asyncio.server import ServerConnection, serve
 from ..backends import BACKENDS, DEFAULT_API, LOCAL, ChatBackend
 from ..explainer import Explainer
 from ..gpu import local_plan, nvidia_gpu
-from ..kb import ConceptKB
+from ..kb import ConceptKB, app_cards_path
 from ..local_llm import ensure_local_llm, find_gguf
 from ..settings import Settings, clear_api_key, get_api_key, load_settings, save_settings, set_api_key, settings_dir
 from .pipeline import CANDIDATE, Engine, EngineConfig
@@ -43,7 +43,7 @@ class App:
     def __init__(self, loop: asyncio.AbstractEventLoop, kb: ConceptKB | None = None,
                  engine_factory=None):
         self.loop = loop
-        self.kb = kb or ConceptKB.load()
+        self.kb = kb or ConceptKB.load(app_cards_path())
         self.settings: Settings = load_settings()
         self.clients: set[ServerConnection] = set()
         self.gpu = nvidia_gpu()

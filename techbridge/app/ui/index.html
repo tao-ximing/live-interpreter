@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TechBridge</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><span class="logo" aria-hidden="true"></span>TechBridge</div>
+  <div class="status" id="status"><span class="dot" id="dot"></span><span id="statusText">Starting…</span></div>
+  <div class="actions">
+    <button id="startBtn" class="primary" disabled>Start</button>
+    <button id="summaryBtn" title="Notes for the hiring manager">Summary</button>
+    <button id="settingsBtn" title="Settings" aria-label="Settings">⚙</button>
+  </div>
+</header>
+
+<div class="notice" id="consent" hidden>
+  Let the candidate know the call is being transcribed to help you follow the technical parts.
+  <button id="consentOk">Got it</button>
+</div>
+<div class="notice warn" id="setupNotice" hidden></div>
+
+<div class="caption" id="caption" aria-live="polite"></div>
+
+<main id="feed">
+  <div class="empty" id="empty">
+    <p><b>Press Start</b> when the call begins. What the candidate says appears here in plain English,
+    with the technical terms explained and a question you could ask next.</p>
+    <p class="muted">No call right now? Type something a candidate might say in the box below.</p>
+  </div>
+</main>
+
+<form class="composer" id="composer">
+  <input id="typed" autocomplete="off" placeholder="Type what the candidate said…" aria-label="Candidate's words">
+  <button class="primary">Explain</button>
+</form>
+
+<dialog id="settings">
+  <form method="dialog" class="sheet">
+    <h2>Settings</h2>
+    <fieldset>
+      <legend>Version</legend>
+      <label class="choice"><input type="radio" name="backend" value="gemini"> Online <span class="muted">— Google Gemini, needs an API key; only text leaves this PC</span></label>
+      <label class="choice"><input type="radio" name="backend" value="local" id="localRadio"> On this PC <span class="muted" id="localNote">— needs an NVIDIA graphics card; nothing leaves this PC</span></label>
+    </fieldset>
+    <fieldset id="keyBox">
+      <legend>Gemini API key</legend>
+      <p class="muted" id="keyState"></p>
+      <div class="row"><input id="keyInput" type="password" placeholder="Paste your key" autocomplete="off"><button type="button" id="saveKey">Save</button><button type="button" id="clearKey">Remove</button></div>
+      <details><summary>How do I get a key?</summary>
+        <ol>
+          <li>Open <b>aistudio.google.com</b> and sign in with a Google account.</li>
+          <li>Choose <b>Get API key → Create API key</b>.</li>
+          <li>Turn on billing for the key's project (Google's new-customer credit covers a trial). Without billing the free tier applies: Google may use the text to improve its products, and limits are low.</li>
+          <li>Paste the key here. It is stored in Windows Credential Manager, not in a file.</li>
+        </ol>
+      </details>
+    </fieldset>
+    <fieldset>
+      <legend>Audio</legend>
+      <label>Call audio (the candidate)<select id="loopbackSel"></select></label>
+      <label>Your microphone<select id="micSel"></select></label>
+      <label class="choice"><input type="checkbox" id="micOn"> Use my microphone as context (what you ask is never explained, only used to understand the answer)</label>
+      <p class="muted">Use headphones: without them the candidate's voice also reaches your microphone.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Job description (optional)</legend>
+      <textarea id="jd" rows="4" placeholder="Paste the job description so the suggested questions focus on what this role needs"></textarea>
+    </fieldset>
+    <fieldset>
+      <legend>Window and privacy</legend>
+      <label class="choice"><input type="checkbox" id="onTop" checked> Keep this window on top of the call</label>
+      <label class="choice"><input type="checkbox" id="hideShare" checked> Hide this window from screen sharing</label>
+      <label class="choice"><input type="checkbox" id="saveTranscript"> Save a transcript of each call on this PC</label>
+    </fieldset>
+    <div class="row end"><button value="close" class="primary">Done</button></div>
+  </form>
+</dialog>
+
+<dialog id="summary">
+  <div class="sheet">
+    <h2>Call summary</h2>
+    <p class="muted">For the hiring manager. It reports what the candidate said; it does not rate them.</p>
+    <div id="summaryBody" class="md"></div>
+    <div class="row end"><button id="copySummary">Copy</button><button id="closeSummary" class="primary">Close</button></div>
+  </div>
+</dialog>
+
+<div class="overlay" id="down" hidden>
+  <div class="sheet">
+    <h2>The engine stopped</h2>
+    <p id="downText" class="muted"></p>
+    <button id="restart" class="primary">Restart</button>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<template id="turnTpl">
+  <article class="turn">
+    <div class="plain pending">Explaining…</div>
+    <div class="meta"><span class="signal" hidden></span></div>
+    <div class="ask" hidden><span class="label">Ask</span><span class="q"></span><button class="copy" title="Copy question">Copy</button></div>
+    <div class="chips"></div>
+    <div class="defs"></div>
+    <details class="said"><summary>What they said</summary><p class="raw"></p></details>
+    <div class="vote"><button data-vote="1" title="Helpful">👍</button><button data-vote="-1" title="Not helpful">👎</button></div>
+  </article>
+</template>
+
+<script src="app.js"></script>
+</body>
+</html>
