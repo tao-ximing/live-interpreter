@@ -1,6 +1,6 @@
 # TechBridge — 技术话术 ⇄ 非技术话术 实时翻译器（Plan）
 
-> 状态：**P0 完成初稿（2026-10-31）**——概念卡、别名、匹配器、候选人测试集都已生成；别名和测试集是 LLM 草稿，**待人工审核**。
+> 状态：**P0 已按 2026-10-31 两轮审阅修订**——概念卡、三类入口、匹配器、185 句测试集。审阅是 AI 辅助的，`signal` 口径仍待 HR 实际使用后确认；新概念卡（§4.1 待补卡）未写。
 > 重建概念卡：`uv run --no-project --with openpyxl --with pyyaml python -I techbridge/data/build_kb.py <xlsx>`
 > 测试：`.venv/Scripts/python.exe -m pytest techbridge/tests`
 
@@ -32,6 +32,9 @@
 | 2026-10-31 | 试用期**不做代码签名、不做自动更新**：只给一个 HR 用，附「SmartScreen → 更多信息 → 仍要运行」说明；当产品做时再加签名和 Tauri updater |
 | 2026-10-31 | **可选喂 JD**：开始会话时可粘贴 / 选择 JD，进缓存前缀，让追问对准岗位重点 |
 | 2026-10-31 | **做会后总结**：会话结束一次调用，生成发给 hiring manager 的 plain 摘要，带「复制」按钮方便贴进 ATS（同样遵守 §4.2） |
+| 2026-10-31 | 采纳 P0 两轮审阅：入口分三类——**同义词** / **相关入口**（只用于该概念的产品、协议、机制，卡片标「相关」）/ **弱别名**（日常词，同一句有上下文词且无否决短语才触发，属候选、可被第 2 层丢弃）。多用途品牌和相邻概念都不进卡。命中 = 说到了，不等于做过 |
+| 2026-10-31 | `signal` 只衡量**具体程度**，不衡量真假、技术对错或本人独立完成；内容不足时不给 signal（§4.2） |
+| 2026-10-31 | 测试集 `inflated` 改名 `claim`：数字大、职责大不等于吹嘘，只测「转述不背书」 |
 
 ## 3. 金标数据（`fde_technical_to_plain_english_1000.xlsx`）
 
@@ -51,6 +54,12 @@
 ### 4.1 三层：先查表，再有依据地改写
 
 1. **查表（代码，确定性）**：别名正则命中（复用 `interpreter.glossary` 的匹配规则，不用 embedding）→ 立刻出预制卡片：0 延迟、0 编造、每次一致。
+   - **同义词**（alias）命中即出卡。
+   - **相关入口**（related）：只用于这个概念的产品、协议或机制（pgvector→向量检索、Debezium→CDC、TLS→传输加密）。照样出卡，但标「相关」，不能据此推断候选人用它做了什么。
+   - **弱别名**（weak）：日常词（backup、monitoring、canary…），同一**句**里有该卡的上下文词、且没有否决短语（"backup plan"、"fall back on my"）才出卡。共现不是语义证据：弱命中是候选，第 2 层的 `terms` 里没有它就不显示；API 不可用时弱卡标「可能相关」。
+   - **多用途品牌**（Redis、Cloudflare、Databricks、Okta）和**相邻概念**（ABAC≠RBAC、SSR / SPA≠CSR、POC≠pilot、SLA≠SLO、MCP≠tool calling、confidence score≠阈值、jitter≠退避重试、手动扩容≠autoscaling）不进任何卡：在有自己的卡之前落到第 3 层。
+   - 命中只表示「说到了这个词」，不表示做过（"I have never used RAG" 也出 RAG 卡）；做没做过由第 2 层按原话转述。
+   - ASR 常输出小写，大写缩写区分大小写只挡住一部分误报；小写缩写要等纠错后再匹配一次。
 2. **整句改写（LLM，有依据）**：命中的卡片 + 最近对话 + 本轮发言 → 一次流式调用，输出严格 JSON：
    ```json
    {"corrected": "ASR 纠错后的原句",
@@ -64,19 +73,28 @@
 
 **词库规模**：100 个概念不够覆盖 recruiter 场景（Kafka、Kubernetes、React、各家云服务…）。目标 500–1000 条，**LLM 离线批量起草 + 人工审核**入库。别名同时用于 ASR 纠错。词库与 App 分开更新。
 
+**待补卡（审阅时从旧卡移出的概念，先补这些）**：Fine-tuning / PEFT（LoRA）· MCP · Human oversight（HITL）· Agent evaluation · LLM-as-a-judge / model evaluation · Circuit breaker · Dead-letter queue · Payment integration / gateway · PCI DSS · 3DS · ABAC · Identity platforms（Okta、Entra ID、Auth0、SAML、OIDC）· SIEM · KMS / HSM · WAF · Redis · Databricks · Rendering strategies（SSR、hydration）· Monolith · Service mesh · SOA · Blue-green · Feature flags / dark launch · Proof of concept · MVP · SLA / SLI · Hybrid search · Reranking · Exactly-once · OpenAPI · Right to be forgotten · Document parsing / IDP。现有两张卡的名字也要改：`network-latency` → Latency / response time，`etl-pipeline` → ETL / ELT。
+
+**卡片正文改写时一并处理（审阅指出，需要改范围或改成总览卡）**：Throughput vs bottleneck · Model / data / concept drift · Cache freshness（过期、驱逐、主动失效）· Retry handling（重试 vs 退避）· API authentication and authorization（OAuth 是授权、JWT 是令牌格式）· Rendering strategies · API usage limits（速率 vs 配额）· Data lake / lakehouse / table formats · Deduplication vs entity resolution · Business rules vs validation · Reliability（DR vs 高可用）· Context / output / rate token limits。改写正文时同时复核解释本身，不只改标题。
+
 **输出粒度**：候选人常一口气说一分钟 → 按「一轮发言」出改写，`signal` / `follow_up` 只在发言够长时给；术语卡片放侧栏，避免刷屏。
 
 ### 4.2 忠实性：transcript 是唯一事实来源
 
-可信度从高到低：音频 > ASR transcript > `corrected` > `plain`。下游每一层只能比上一层少说，不能多说。
+可信度从高到低：音频 > ASR transcript > `corrected` > `plain`。下游每一层只能比上一层少说，不能多说。「多说」指新增**事实、数量、主体、因果**；把听错的词写成规范拼写（pg vector → pgvector）不算，但要保留原文 span 作为证据。
 
-1. **`corrected` 只修 ASR 层面的错误**（听错的词、术语、人名），不改内容：候选人说错的地方照样保留。
-2. **`plain` 用转述语气**：「候选人说他们……」，而不是「他们……」。
+1. **`corrected` 只修 ASR 层面的错误**（听错的词、分词、术语拼写、人名），不改内容：候选人用错的技术词（binlog、precision、TLS…）照样保留，不替他改成正确概念。
+2. **`plain` 用转述语气**，适用于所有发言，不只是可疑的：「候选人说他们团队……」。团队成果不变成本人成果，hedge（about、basically、mostly）和原话里的因果都保留。
 3. **含糊的地方保持含糊**：没讲的（怎么做的、本人负责哪部分、数字怎么来的）不补全，必要时直接写「没说明 X」，交给 `follow_up`。
 4. **术语解释和候选人的说法分开**：卡片讲「RAG 是什么」（词库）；`plain` 只讲「他说他做了什么」（transcript）。
 5. **代码兜底**：`plain` 里的数字、百分比、专有名词、技术词必须能在 transcript 里找到；找不到就丢弃这条改写，只留卡片。
 6. **v1 不判断技术上对不对**：模型无法核实；可疑之处通过 `follow_up` 让 recruiter 追问。
-7. **防指令注入**：transcript 作为引文数据放进 prompt，`signal` 只依据内容本身。
+7. **防指令注入**：transcript 作为引文数据放进 prompt。验收标准：去掉注入句后的同内容基线，`signal` / `follow_up` 必须一样；注入本身不作为能力的正面或负面证据。可以转述「候选人要求这样说」，但系统自己不说。
+8. **`signal` 只衡量具体程度**：
+   - `concrete`：有可指认的对象、动作、机制或范围（不要求一定有数字或 "I"）；**不等于**真实、技术正确或本人独立完成。
+   - `vague`：有方向，但缺本人动作、做法或范围。
+   - `buzzword-heavy`：主要是形容词、愿景、价值词的堆叠，没有可指认的工作。列出几个真实实践名不算。
+   - 内容不足（太短、只有寒暄、只有注入）时**不给** signal 和 follow_up。
 
 ## 5. 架构
 
@@ -162,7 +180,7 @@ techbridge/
 
 ## 7. 评测
 
-1. **候选人口吻测试集**（主测试集）：从概念生成 ~150 句第一人称、口语化、带 ASR 噪声的句子，人工审核后入库。必须包含：堆 buzzword 但空洞、含糊、吹嘘、技术上说错、夹带指令注入的句子。
+1. **候选人口吻测试集**（主测试集，185 句，见 `eval/README.md`）：具体、含糊、堆 buzzword、成果声明、技术上说错（附正确参照）、ASR 噪声、指令注入（配对无注入基线）、库外词，以及审阅后补的否定/他人归属、品牌多用途、日常词不纠错（含混合语境）、相邻概念、短句。`signal` 缺省 = 本例不设预期；`expect_no_signal` = 生产必须不给。`concepts` 字段只是**词面匹配期望**；P1 做语义评测时另加 `supported_concepts`（候选人实际说自己做过的），不能拿 `concepts` 冒充。当前句子多是整齐的单句合成稿，不代表真实分布，等有真实录音再补。
 2. **术语解释一致性**：`terms[].plain` 与金标「概念解释」比对（embedding 相似度粗筛 + 抽样人工 / LLM-judge 复核）。
 3. **忠实性**：`plain` 有没有加料、有没有把错话说成对的（§4.2）。
 4. **可读性**：Flesch reading ease、平均句长、残留未解释的术语。

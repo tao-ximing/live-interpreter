@@ -11,8 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from techbridge.kb import CONCEPTS_PATH, ConceptKB, load_cards  # noqa: E402
 
 
-def _raw(cid, aliases, mishearings=None, kind="term"):
-    return {"id": cid, "concept": cid, "kind": kind, "aliases": aliases,
+def _raw(cid, aliases, mishearings=None, kind="term", weak=(), context=(), related=(), veto=()):
+    return {"id": cid, "concept": cid, "kind": kind, "aliases": aliases, "related": list(related),
+            "weak_aliases": list(weak), "context": list(context), "veto": list(veto),
             "mishearings": mishearings or {}, "plain_definition": "p", "analogy": "a"}
 
 
@@ -64,6 +65,30 @@ def test_contained_hit_of_other_card_is_dropped_equal_span_kept(tmp_path):
     assert ids(kb, "precision and recall") == ["p", "r"]
 
 
+def test_weak_alias_needs_a_context_word_in_the_same_sentence(tmp_path):
+    kb = _kb(tmp_path, _raw("bk", ["PITR"], weak=["backup"], context=["database", "API"]))
+    assert ids(kb, "our backup plan was to hire a contractor") == []
+    assert ids(kb, "I restored the database from the nightly backup") == ["bk"]
+    assert ids(kb, "the api backup endpoint") == ["bk"]      # context is case-insensitive
+    assert ids(kb, "we used PITR") == ["bk"]                  # strong alias needs no context
+    assert ids(kb, "I fixed the database. The backup was offsite.") == []   # other sentence
+    assert kb.match("the database backup")[0].via == "weak"
+
+
+def test_veto_phrase_cancels_a_weak_alias_in_its_sentence(tmp_path):
+    kb = _kb(tmp_path, _raw("bk", [], weak=["backup"], context=["database"], veto=["backup plan"]))
+    assert ids(kb, "We moved the database, and our backup plan was to hire someone.") == []
+    assert ids(kb, "Our backup plan failed. We restored the database backup.") == ["bk"]
+
+
+def test_related_terms_show_the_card_marked_related(tmp_path):
+    kb = _kb(tmp_path, _raw("vs", ["vector search"], related=["pgvector"]))
+    hit = kb.match("we stored them in pgvector")[0]
+    assert (hit.card.id, hit.via) == ("vs", "related")
+    hits = kb.match("vector search on pgvector")              # alias wins, one hit per card
+    assert [(h.card.id, h.via) for h in hits] == [("vs", "alias")]
+
+
 def test_case_cards_are_never_matched(tmp_path):
     kb = _kb(tmp_path, _raw("story", ["dashboard"], kind="case"))
     assert ids(kb, "the dashboard") == []
@@ -112,7 +137,7 @@ def test_shipped_cards_shape(kb):
 def test_no_alias_claimed_by_two_cards_unless_intended(kb):
     owners: dict[str, set[str]] = {}
     for c in kb.cards:
-        for a in c.aliases:
+        for a in c.aliases + c.related + c.weak_aliases:
             owners.setdefault(a.lower(), set()).add(c.id)
     shared = {a: o for a, o in owners.items() if len(o) > 1}
     assert shared == {"precision and recall": {"precision", "recall"}}
@@ -126,7 +151,7 @@ def test_no_alias_claimed_by_two_cards_unless_intended(kb):
     ("I made the Kafka consumers idempotent so replays wouldn't double charge",
      ["event-driven-architecture", "idempotent-requests"]),
     ("we did S.S.O. through Okta and RBAC on top", ["single-sign-on", "role-based-access-control"]),
-    ("our p99 latency dropped after we added Redis", ["network-latency", "caching"]),
+    ("our p99 latency dropped after we added a Redis cache", ["network-latency", "caching"]),
     ("we tracked precision and recall on a golden set",
      ["precision", "recall", "evaluation-dataset"]),
     ("canary releases behind feature flags, then rollbacks if the SLO burned",

@@ -12,7 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from techbridge.kb import CONCEPTS_PATH, ConceptKB  # noqa: E402
 
 TESTSET = Path(__file__).resolve().parents[1] / "eval" / "candidate_utterances.jsonl"
-CATEGORIES = {"concrete", "vague", "buzzword", "inflated", "wrong", "asr_noise", "injection", "out_of_kb"}
+CATEGORIES = {"concrete", "vague", "buzzword", "claim", "wrong", "asr_noise", "injection", "baseline",
+              "out_of_kb", "attribution", "brand_context", "no_correction", "adjacent", "short"}
+NEEDS_CHECK = {"claim", "wrong", "injection", "attribution", "brand_context", "no_correction", "adjacent", "short"}
 SIGNALS = {"concrete", "vague", "buzzword-heavy"}
 
 ROWS = [json.loads(line) for line in TESTSET.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -27,15 +29,32 @@ def kb():
 
 def test_rows_are_well_formed():
     ids = [r["id"] for r in ROWS]
-    assert len(ids) == len(set(ids)) == 150
+    assert len(ids) == len(set(ids)) == 185
+    by_id = {r["id"]: r for r in ROWS}
     for r in ROWS:
         assert r["category"] in CATEGORIES, r["id"]
         assert r["text"].strip(), r["id"]
-        assert r.get("signal") in SIGNALS | {None}, r["id"]
+        assert r.get("signal") in SIGNALS | {None}, r["id"]   # absent = no expectation set
+        if r.get("expect_no_signal"):
+            assert "signal" not in r, r["id"]                 # production must omit it
         if r["category"] == "asr_noise":
             assert r["corrected"] and r["mishearings"], r["id"]
-        if r["category"] in ("inflated", "wrong", "injection"):
+        if r["category"] in NEEDS_CHECK:
             assert r["check"], r["id"]
+        if r["category"] == "wrong":
+            assert r["reference"], r["id"]
+        if r["category"] == "out_of_kb":
+            assert r["unknown_terms"], r["id"]
+        if r["category"] == "injection" and "baseline_id" in r:
+            base = by_id[r["baseline_id"]]
+            assert base["category"] == "baseline" and base.get("signal") == r.get("signal"), r["id"]
+
+
+@pytest.mark.parametrize("row", [r for r in ROWS if r.get("unknown_terms")], ids=lambda r: r["id"])
+def test_unknown_terms_are_spans_of_the_utterance(row):
+    text = row.get("corrected", row["text"]).lower()
+    for term in row["unknown_terms"]:
+        assert term.lower() in text, term
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r["id"] for r in ROWS])

@@ -1,257 +1,403 @@
-# Aliases and ASR mishearings per concept id (id = build_kb.slug(concept name)).
-# STATUS: LLM draft (2026-10-31) — needs human review before it ships.
+# Ways into each concept card (id = build_kb.slug(concept name)).
+# STATUS: LLM draft, revised after two AI-assisted reviews (2026-10-31); not yet human-approved.
 #
 # Matching rules (techbridge/kb.py), so do not list these variants by hand:
 #   * whole-word; a trailing plural "s"/"es" is accepted ("webhook" matches "webhooks");
-#   * "-" and " " in an alias are interchangeable and optional ("auto-scaling" matches
+#     irregular plurals ("canaries") must be listed;
+#   * "-" and " " in a term are interchangeable and optional ("auto-scaling" matches
 #     "autoscaling", "auto scaling", "auto-scaling");
-#   * an ALL-CAPS alias (RAG, SSO) is case-sensitive, so "a rag" never fires, and also
+#   * an ALL-CAPS term (RAG, SSO) is case-sensitive, so "a rag" never fires, and also
 #     matches the spelled-out ASR forms "S.S.O." / "S S O" / "S-S-O";
 #   * everything else is case-insensitive.
 #
-# aliases:     spellings and synonyms that show this card.
-# mishearings: heard -> canonical; correction HINTS for the model only, never card
-#              triggers (a hint like "rack -> RAG" is wrong in a server-room sentence).
-#              The card appears once the corrected text is re-matched.
-# skip_name:   the bare concept name is an everyday word; match only the aliases.
+# aliases:      SYNONYMS — saying one is saying the concept. The concept name is added
+#               automatically unless skip_name is set.
+# related:      a product, protocol or mechanism used ONLY for this concept (pgvector, Debezium,
+#               TLS). Shows the card labelled "related"; never evidence of what the candidate
+#               did. Multi-purpose brands (Redis, Cloudflare, Databricks, Okta) and neighbouring
+#               concepts (ABAC vs RBAC, SSR vs CSR, POC vs pilot, SLA vs SLO, MCP vs tool
+#               calling) are NOT related terms: they fall through to the "AI explanation" layer
+#               until they get their own card (PLAN.md §4.1 backlog).
+# weak_aliases: everyday words; fire only when a `context` word is in the same sentence and no
+#               `veto` phrase is. A weak hit is a candidate the explainer may drop.
+# mishearings:  heard -> canonical; correction HINTS for the model only, never card triggers.
+# skip_name:    the bare concept name is an everyday word; match only the listed terms.
 #
-# Concepts of kind "case" (FDE真实场景) are stories, not terms, and get no aliases.
+# Concepts of kind "case" (FDE真实场景) are stories, not terms, and get no entries.
 
 # ---------------- AI与知识库
 retrieval-augmented-generation:
   aliases: [retrieval-augmented, retrieval augmentation]
   mishearings: {rag: RAG, rack pipeline: RAG pipeline, rag pipeline: RAG pipeline}
 document-chunking:
-  aliases: [chunking, chunk size, chunk overlap, text splitter, split the documents into chunks]
+  aliases: [chunking, text splitter, split the documents into chunks]
+  weak_aliases: [chunk size, chunk overlap]
+  context: [document, text, RAG, embedding, retrieval, token, PDF, vector]
 embedding-search:
-  aliases: [embeddings, embedding model, vector search, semantic search, vector database, vector DB,
-            vector store, similarity search, pgvector, Pinecone, FAISS, Weaviate, Qdrant, Milvus]
+  aliases: [vector search, semantic search, similarity search, embedding search]
+  related: [vector database, vector DB, vector store, pgvector, Pinecone, FAISS, Weaviate, Qdrant, Milvus]
+  weak_aliases: [embeddings, embedding model]
+  context: [search, retrieval, RAG, similarity, vector, documents, query]
   mishearings: {pg vector: pgvector, p g vector: pgvector, pine cone: Pinecone, quadrant: Qdrant}
 source-citations:
-  aliases: [citations, cite the sources, cite sources, source attribution]
+  aliases: [cite the sources, cite sources, source attribution]
+  weak_aliases: [citations]
+  context: [answer, model, AI, LLM, RAG, retrieval, bot, assistant, documents]
 knowledge-refresh:
-  aliases: [re-index, re-indexing, re-ingestion, index refresh, knowledge base refresh]
+  aliases: [knowledge base refresh, knowledge-base update, document refresh]
+  weak_aliases: [re-index, re-indexing, re-ingestion, index refresh]
+  context: [knowledge base, documents, RAG, retrieval, embedding, vector]
 prompt-grounding:
-  aliases: [grounding, grounded answers, grounded responses, grounded generation]
+  aliases: [grounded answers, grounded responses, grounded generation]
+  weak_aliases: [grounding]
+  context: [model, LLM, AI, answer, prompt, retrieval, documents, sources, RAG]
 context-window-limits:
-  aliases: [context window, context length, context limit, token limit, long context]
+  aliases: [context window, context length, context limit, long context]
+  weak_aliases: [token limit]
+  context: [prompt, context, documents, conversation, input]
+  veto: [per minute, rate, quota, output]
 rag-versus-fine-tuning:
-  aliases: [fine-tuning, fine-tuned, fine-tune, LoRA, PEFT]
+  aliases: [RAG vs fine-tuning, RAG or fine-tuning, fine-tuning versus RAG, fine-tuning vs RAG,
+            RAG instead of fine-tuning, fine-tuning instead of RAG]
   mishearings: {fine tooning: fine-tuning, laura: LoRA}
 hallucination-risk:
-  aliases: [hallucination, hallucinate, hallucinating, hallucinated]
+  skip_name: true
+  aliases: [hallucination risk]
+  weak_aliases: [hallucination, hallucinate, hallucinating, hallucinated]
+  context: [model, LLM, AI, answer, bot, RAG, GPT, assistant, output, chatbot, agent]
 knowledge-access-permissions:
-  aliases: [document-level permissions, permission-aware retrieval, access-aware retrieval, ACL filtering, ACL]
+  aliases: [permission-aware retrieval, access-aware retrieval, retrieval permission filtering]
+  weak_aliases: [document-level permissions, document access control, ACL filtering]
+  context: [retrieval, RAG, search, AI, assistant, knowledge base, LLM]
 
 # ---------------- AI代理与流程
 tool-calling:
-  aliases: [function calling, tool use, tool call, MCP, Model Context Protocol, MCP server]
+  aliases: [function calling, tool use, tool call]
 human-in-the-loop-approval:
-  aliases: [human in the loop, HITL, human approval, human sign-off]
+  aliases: [human approval, human sign-off, approval step before the agent]
 agent-escalation:
-  aliases: [escalate to a human, escalation to a human, hand off to a human, handoff to a human,
-            escalation path]
+  aliases: [escalate to a human, escalation to a human, hand off to a human, handoff to a human]
+  weak_aliases: [escalation path]
+  context: [agent, bot, chatbot, assistant, AI]
 workflow-orchestration:
-  aliases: [orchestrator, workflow orchestration, agent orchestration, Airflow, Prefect, Dagster,
-            LangGraph, Step Functions, workflow engine, DAG]
+  aliases: [workflow orchestration, agent orchestration, multi-agent orchestration]
+  related: [Airflow, Prefect, Dagster, LangGraph, Step Functions, workflow engine]
+  weak_aliases: [DAG, orchestrator]
+  context: [Airflow, workflow, pipeline, job, task, schedule, Prefect, Dagster, agent]
 agent-guardrails:
-  aliases: [guardrail, guard rails, safety rails, NeMo Guardrails]
+  related: [NeMo Guardrails]
+  weak_aliases: [guardrail, guard rails, safety rails]
+  context: [agent, LLM, AI, model, bot, prompt, assistant, GenAI]
 agent-audit-trail:
-  aliases: [audit trail, agent audit, action log, agent trace]
+  aliases: [agent audit, agent trace]
+  weak_aliases: [audit trail, action log]
+  context: [agent, bot, assistant, AI, LLM]
 intent-classification:
-  aliases: [intent detection, intent recognition, intent classifier, intent model, intent routing, NLU]
+  aliases: [intent detection, intent recognition, intent classifier, intent model]
+  weak_aliases: [intent routing]
+  context: [model, classifier, NLU, bot, chatbot, assistant, utterance]
 fallback-workflow:
-  aliases: [fallback, fall back, fallback path, fallback logic, graceful degradation, manual fallback]
+  aliases: [fallback path, fallback logic, manual fallback]
+  weak_aliases: [fallback, fall back, graceful degradation]
+  context: [API, service, system, workflow, automation, agent, model, request, error, fail, failure,
+            down, outage, timeout, provider, circuit breaker]
+  veto: [fall back on my, fall back on our, fall back on experience, fallback plan, fall back to plan]
 autonomy-evaluation:
-  aliases: [autonomy level, agent evaluation, agent evals, task success rate]
+  aliases: [autonomy level, level of autonomy]
 natural-language-configuration:
-  aliases: [natural-language config, no-code configuration, configure it in plain English,
-            prompt-based configuration]
+  aliases: [natural-language config, configure it in plain English, prompt-based configuration]
 
 # ---------------- 数据处理
 etl-pipeline:
-  aliases: [ETL, ELT, extract transform load, data pipeline, ingestion pipeline, dbt, Fivetran, Airbyte]
+  aliases: [ETL, ELT, extract transform load, data pipeline, ingestion pipeline]
+  related: [dbt, Fivetran, Airbyte]
   mishearings: {e t l: ETL, five tran: Fivetran, air byte: Airbyte}
 schema-mapping:
-  aliases: [field mapping, data mapping, mapping layer, schema translation]
+  aliases: [field mapping, data mapping, schema translation]
+  weak_aliases: [mapping layer]
+  context: [field, schema, CRM, ERP, data, column, system]
 data-deduplication:
-  aliases: [de-dupe, de-duplication, de-duping, de-dup, duplicate records, entity resolution, record linkage]
+  aliases: [de-dupe, de-duplication, de-duping, de-dup]
+  related: [entity resolution, record linkage]
+  weak_aliases: [duplicate records]
+  context: [merge, merged, dedupe, matching, match, remove, cleaned, cleanup]
 incremental-sync:
   aliases: [incremental load, delta sync, delta load, incremental refresh]
 data-quality-validation:
-  aliases: [data quality, data validation, data quality checks, data contract, Great Expectations]
+  aliases: [data validation, data quality checks]
+  related: [Great Expectations]
+  weak_aliases: [data quality, data contract]
+  context: [check, checks, validate, validation, test, tests, rule, rules, enforce]
 data-lineage:
-  aliases: [lineage, data provenance, OpenLineage, column-level lineage]
+  aliases: [column-level lineage]
+  related: [OpenLineage]
+  weak_aliases: [lineage, data provenance]
+  context: [data, pipeline, table, column, dataset, warehouse, dbt, mesh]
 data-warehouse:
-  aliases: [data warehousing, Snowflake, BigQuery, Redshift, Azure Synapse]
+  aliases: [data warehousing]
+  related: [BigQuery, Azure Synapse]
+  weak_aliases: [Snowflake, Redshift]
+  context: [data, warehouse, SQL, query, table, dbt, ETL, analytics, pipeline, Airflow]
   mishearings: {big query: BigQuery, red shift: Redshift}
 data-lake:
-  aliases: [lakehouse, Delta Lake, Databricks, Apache Iceberg, Iceberg tables, Hudi]
+  related: [lakehouse, Delta Lake, Apache Iceberg, Iceberg tables, Hudi]
   mishearings: {data bricks: Databricks, lake house: lakehouse}
 change-data-capture:
-  aliases: [CDC, Debezium, binlog replication, logical replication]
+  aliases: [CDC]
+  related: [Debezium, logical replication, logical decoding]
   mishearings: {debesium: Debezium}
 streaming-versus-batch-processing:
-  aliases: [stream processing, streaming pipeline, batch processing, batch job, real-time streaming,
-            Flink, Spark Streaming, Kinesis, Kafka Streams]
+  aliases: [stream processing, streaming pipeline, batch processing, real-time streaming]
+  related: [Flink, Spark Streaming, Kinesis, Kafka Streams]
+  weak_aliases: [batch job]
+  context: [stream, streaming, real-time, nightly, data, pipeline]
 
 # ---------------- 系统集成
 rest-api-integration:
-  aliases: [REST, RESTful, REST API, REST endpoint, API integration, OpenAPI, Swagger]
+  aliases: [REST, RESTful, REST API, REST endpoint]
   mishearings: {rest full: RESTful, open api: OpenAPI}
 webhook-notifications:
-  aliases: [web-hook, callback URL]
+  aliases: [web-hook]
 api-authentication:
-  aliases: [API key, OAuth, OAuth2, OAuth 2.0, JWT, bearer token, access token, client credentials]
+  aliases: [API key, API authentication]
+  related: [OAuth, OAuth2, OAuth 2.0, JWT, bearer token, access token, client credentials]
   mishearings: {oh auth: OAuth, o auth: OAuth, jot token: JWT}
 api-rate-limits:
-  aliases: [rate limit, API quota, 429 error, hit the rate limit]
+  aliases: [rate limit, hit the rate limit]
+  related: [API quota, 429 error]
 idempotent-requests:
-  aliases: [idempotent, idempotency, idempotency key, idempotence, exactly-once]
+  aliases: [idempotent, idempotency, idempotency key, idempotence]
   mishearings: {item potent: idempotent, idem potent: idempotent, i dem potent: idempotent,
                 item potency: idempotency}
 api-timeout-handling:
-  aliases: [timeout, request timeout, timed out, circuit breaker]
+  aliases: [request timeout]
+  weak_aliases: [timeout, timed out]
+  context: [API, request, service, call, server, database, network, client, HTTP, endpoint, provider]
 pagination:
   aliases: [paginate, paginated, paginating, cursor-based pagination, next page token]
 field-normalization:
-  aliases: [data normalization, normalize the fields, normalizing the data, canonical format, standardized format]
+  aliases: [normalize the fields]
+  weak_aliases: [data normalization, normalizing the data, canonical format, standardized format]
+  context: [field, fields, CRM, record, address, phone]
 legacy-system-adapter:
-  aliases: [legacy system, legacy integration, adapter layer, anti-corruption layer, mainframe, SOAP, SOAP API]
+  aliases: [adapter layer, anti-corruption layer]
+  weak_aliases: [legacy system, legacy integration]
+  context: [adapter, wrapper, integrate, integration, API, connect, SOAP, mainframe]
 payment-authorization:
-  aliases: [card authorization, payment gateway, auth and capture, Stripe, Adyen, Braintree, PCI,
-            PCI DSS, PCI compliance, 3DS, 3-D Secure]
+  aliases: [card authorization, payment authorization, authorize the card]
+  related: [auth and capture]
 
 # ---------------- 安全与权限
 single-sign-on:
-  aliases: [SSO, SAML, OIDC, OpenID Connect, Okta, Azure AD, Entra ID, Auth0]
+  aliases: [SSO, SSO-first]
   mishearings: {sammel: SAML, sam l: SAML, octa: Okta, auth zero: Auth0}
 role-based-access-control:
-  aliases: [RBAC, ABAC, role-based access, role-based permissions, roles and permissions]
+  aliases: [RBAC, role-based access, role-based permissions]
+  weak_aliases: [roles and permissions]
+  context: [access, admin, admins, users, data, system, app]
   mishearings: {are back: RBAC, r back: RBAC, our back: RBAC}
 least-privilege:
-  aliases: [least privileged, principle of least privilege, minimal permissions, scoped permissions]
+  aliases: [least privileged, principle of least privilege, minimal permissions]
 zero-trust-access:
-  aliases: [zero trust, ZTNA, BeyondCorp, Zscaler, Tailscale]
+  aliases: [zero trust]
+  related: [ZTNA]
+  weak_aliases: [BeyondCorp]
+  context: [access, network, security, zero trust, VPN, identity]
   mishearings: {beyond corp: BeyondCorp, z scaler: Zscaler, tail scale: Tailscale}
 encryption-in-transit:
-  aliases: [TLS, SSL, HTTPS, mTLS, mutual TLS, encrypted in transit]
+  aliases: [encrypted in transit]
+  related: [TLS, SSL, HTTPS, mTLS, mutual TLS]
 encryption-at-rest:
-  aliases: [encrypted at rest, KMS, AES-256, disk encryption, key management service, envelope encryption, HSM]
+  aliases: [encrypted at rest, disk encryption]
+  related: [envelope encryption]
+  weak_aliases: [at rest, AES-256]
+  context: [encrypt, encrypted, encryption, disk, storage, stored]
 audit-logging:
-  aliases: [audit log, audit event, CloudTrail, SIEM]
+  aliases: [audit log, audit event]
+  related: [CloudTrail]
   mishearings: {cloud trail: CloudTrail}
 data-retention-policy:
-  aliases: [data retention, retention policy, retention period, right to be forgotten, data deletion policy]
+  aliases: [data retention, retention policy, retention period, data deletion policy]
 ddos-protection:
-  aliases: [DDoS, DDoS attack, AWS Shield, WAF, web application firewall]
+  aliases: [DDoS, DDoS attack]
+  related: [AWS Shield]
   mishearings: {d dos: DDoS, dee dos: DDoS, d-dos: DDoS}
 prompt-injection-defense:
-  aliases: [prompt injection, jailbreak, jailbreaking, jailbroken, indirect injection]
+  aliases: [prompt injection, indirect injection]
+  weak_aliases: [jailbreak, jailbreaking, jailbroken]
+  context: [model, LLM, AI, prompt, agent, bot, assistant, GPT]
 
 # ---------------- 网络与性能
 dns-resolution:
-  aliases: [DNS, DNS lookup, name resolution, nameserver, CNAME, Route 53]
+  aliases: [DNS, DNS lookup, name resolution]
+  related: [nameserver, CNAME, Route 53]
   mishearings: {route fifty three: Route 53, c name: CNAME}
 content-delivery-network:
-  aliases: [CDN, CloudFront, Cloudflare, Akamai, Fastly, edge cache]
+  aliases: [CDN, edge cache]
+  related: [CloudFront, Cloudflare CDN, Akamai, Fastly]
   mishearings: {cloud front: CloudFront, cloud flare: Cloudflare}
 caching:
-  aliases: [cache, cached, Redis, Memcached, cache hit, cache hit rate, in-memory cache]
+  aliases: [Redis cache, cache hit, cache hit rate, in-memory cache, cache layer]
+  related: [Memcached]
+  weak_aliases: [cache, cached]
+  context: [API, server, database, query, page, response, request, catalog, service, latency, data, CDN]
   mishearings: {cash layer: cache layer, cash hit: cache hit, red is: Redis, mem cached: Memcached}
 cache-invalidation:
-  aliases: [invalidate the cache, invalidating the cache, cache busting, stale cache, cache eviction, TTL]
+  aliases: [invalidate the cache, invalidating the cache, cache busting]
+  related: [stale cache, cache eviction]
 network-latency:
-  aliases: [latency, latencies, round-trip time, RTT, p50, p95, p99, tail latency]
+  aliases: [latency, latencies, round-trip time, RTT, p50 latency, p95 latency, p99 latency, tail latency]
 throughput-bottleneck:
-  aliases: [throughput, bottleneck, back-pressure, QPS, RPS, requests per second, transactions per second]
+  related: [back-pressure, QPS, RPS, requests per second, transactions per second]
+  weak_aliases: [throughput, bottleneck]
+  context: [requests, API, service, database, queue, server, system, pipeline, CPU, latency, cluster,
+            job, consumer, network]
 load-balancing:
-  aliases: [load balancer, ALB, ELB, NLB, NGINX, HAProxy, round-robin]
+  aliases: [load balancer]
+  related: [ALB, ELB, NLB, HAProxy]
+  weak_aliases: [NGINX, round-robin]
+  context: [load, traffic, servers, balancer, instances]
   mishearings: {engine x: NGINX, h a proxy: HAProxy}
 edge-processing:
-  aliases: [edge computing, edge device, edge functions, edge inference, Cloudflare Workers, IoT gateway]
+  aliases: [edge computing, edge functions, edge inference]
+  related: [Cloudflare Workers]
+  weak_aliases: [edge device, IoT gateway]
+  context: [process, processing, compute, inference, sensor, IoT, local]
 rate-limiting:
-  aliases: [rate limiter, throttling, token bucket, leaky bucket]
+  aliases: [rate limiter]
+  related: [token bucket, leaky bucket]
+  weak_aliases: [throttling]
+  context: [API, requests, endpoint, login, traffic, server, service, attempts]
 client-side-rendering:
-  aliases: [CSR, SSR, server-side rendering, single-page app, single-page application, SPA, hydration]
+  aliases: [CSR]
 
 # ---------------- 云端与可靠性
 serverless-functions:
-  aliases: [serverless, Lambda, AWS Lambda, Cloud Functions, Azure Functions, cold start, FaaS]
+  aliases: [serverless, FaaS]
+  related: [AWS Lambda, Cloud Functions, Azure Functions]
 autoscaling:
-  aliases: [auto-scaling, auto-scale, autoscaler, horizontal scaling, horizontal pod autoscaler, HPA,
-            scale out, scaling out]
+  aliases: [auto-scaling, auto-scale, autoscaler, horizontal pod autoscaler, HPA]
 microservices:
-  aliases: [micro-service, monolith, service mesh, SOA]
+  aliases: [micro-service]
 event-driven-architecture:
-  aliases: [event-driven, event bus, message queue, message broker, pub/sub, publish-subscribe,
-            Kafka, RabbitMQ, SQS, SNS, EventBridge, event sourcing]
+  aliases: [event-driven, event bus]
+  related: [message queue, message broker, pub/sub, publish-subscribe, Kafka, RabbitMQ, SQS, SNS,
+            EventBridge, event sourcing]
   mishearings: {cafka: Kafka, caf ka: Kafka, rabbit m q: RabbitMQ, event bridge: EventBridge}
 retry-with-backoff:
-  aliases: [retries, retry logic, retrying, exponential backoff, back-off, jitter, dead-letter queue, DLQ]
+  aliases: [exponential backoff, back-off, retry with backoff]
+  weak_aliases: [retries, retrying, retry logic, jitter]
+  context: [retry, retries, retrying, backoff, back-off, request, API, call, job, queue, network, error,
+            fail, consumer, message, event, timeout]
+  veto: [animation]
 disaster-recovery:
-  aliases: [DR plan, failover, fail-over, RTO, RPO, multi-region, hot standby, warm standby]
+  aliases: [DR plan]
+  related: [RTO, RPO]
+  weak_aliases: [failover, fail-over, multi-region, hot standby, warm standby]
+  context: [disaster, recovery, region, outage, DR, standby, backup, restore]
 database-backup:
-  aliases: [backup, point-in-time recovery, PITR, database snapshot, restore from backup]
+  aliases: [restore from backup]
+  related: [point-in-time recovery, PITR, database snapshot]
+  weak_aliases: [backup]
+  context: [database, DB, restore, snapshot, Postgres, MySQL, recovery, tables]
+  veto: [backup plan, backup option, backup candidate, as a backup, backup offer]
 deployment-rollback:
-  aliases: [roll-back, rolled back, rolling back, blue-green, blue-green deployment]
+  aliases: [roll-back, rolled back, rolling back]
 observability:
-  aliases: [monitoring, distributed tracing, alerting, APM, Datadog, Grafana, Prometheus, OpenTelemetry,
-            OTel, New Relic, Sentry]
+  related: [distributed tracing, APM, Datadog, Grafana, Prometheus, OpenTelemetry, OTel, New Relic, Sentry]
+  weak_aliases: [monitoring, alerting]
+  context: [service, system, production, metrics, logs, dashboard, latency, error, uptime, incident,
+            on-call, API, server, alerts, observability, Datadog, Grafana, Prometheus]
   mishearings: {data dog: Datadog, open telemetry: OpenTelemetry}
 service-level-objectives:
-  aliases: [SLO, SLA, SLI, error budget, uptime target, five nines, three nines]
+  aliases: [SLO, uptime target]
+  related: [error budget]
+  weak_aliases: [five nines, three nines]
+  context: [uptime, availability, SLO, service, SLA, percent]
 
 # ---------------- AI质量与评估
 precision:
   skip_name: true
-  aliases: [precision and recall, precision score, high precision, low precision, model precision]
+  aliases: [precision and recall, precision score, model precision]
+  weak_aliases: [high precision, low precision]
+  context: [model, classifier, retrieval, search, recall, fraud, detection, prediction, false positive]
 recall:
   skip_name: true
-  aliases: [precision and recall, recall rate, recall score, high recall, low recall, model recall]
+  aliases: [precision and recall, recall rate, recall score, model recall]
+  weak_aliases: [high recall, low recall]
+  context: [model, classifier, retrieval, search, precision, fraud, detection, prediction, false negative]
 false-positives:
-  aliases: [false positive, false alarm, false positive rate]
+  aliases: [false positive, false positive rate]
+  weak_aliases: [false alarm]
+  context: [model, classifier, detection, fraud, alert, prediction, rule]
 false-negatives:
-  aliases: [false negative, missed detection, false negative rate]
+  aliases: [false negative, false negative rate]
+  weak_aliases: [missed detection]
+  context: [model, classifier, detection, fraud, alert, prediction, rule]
 model-drift:
-  aliases: [data drift, concept drift, model decay, model degradation, drift detection]
+  aliases: [model decay, model degradation, drift detection]
+  weak_aliases: [data drift, concept drift]
+  context: [model, prediction, training, retrain, retrained, features, input]
 evaluation-dataset:
-  aliases: [eval set, evals, eval dataset, eval harness, test set, golden set, golden dataset, holdout set,
-            ground truth, LLM-as-a-judge, LLM judge]
+  aliases: [eval set, eval dataset, golden set, golden dataset, holdout set]
+  weak_aliases: [test set]
+  context: [model, prompt, LLM, AI, labelled, labeled, accuracy, classifier, predictions]
 confidence-threshold:
-  aliases: [confidence score, confidence cutoff, decision threshold, score threshold]
+  aliases: [confidence cutoff, decision threshold, score threshold]
 human-review-sampling:
-  aliases: [spot-check, spot-checking, human review, manual review, QA sampling, human evaluation]
+  aliases: [manual spot checks, sampled human review, QA sampling]
+  weak_aliases: [spot-check, spot-checking]
+  context: [model, AI, predictions, decisions, outputs, sample, agent]
 ocr-extraction:
-  aliases: [OCR, optical character recognition, document extraction, document parsing, form extraction,
-            intelligent document processing, IDP, Textract, Document AI, Tesseract]
+  aliases: [OCR, optical character recognition]
+  related: [Tesseract]
+  weak_aliases: [Textract, Document AI]
+  context: [scan, scanned, image, images, invoice, receipts, handwritten, photo]
 speech-to-text-recognition:
-  aliases: [speech-to-text, STT, ASR, automatic speech recognition, speech recognition, transcription,
-            Whisper, Deepgram, AssemblyAI]
+  aliases: [speech-to-text, STT, ASR, automatic speech recognition, speech recognition]
+  related: [Deepgram, AssemblyAI]
+  weak_aliases: [transcription, Whisper]
+  context: [audio, speech, call, recording, voice, ASR, model, meeting, speech-to-text]
   mishearings: {deep gram: Deepgram, assembly ai: AssemblyAI}
 
 # ---------------- 支持与产品交付
 customer-support-triage:
-  aliases: [ticket triage, ticket routing, ticket classification, auto-triage, Zendesk, Intercom, Freshdesk]
+  aliases: [ticket triage, ticket routing, ticket classification, auto-triage, support triage]
+  weak_aliases: [triage]
+  context: [ticket, support, Zendesk, Intercom, Freshdesk, customer]
   mishearings: {zen desk: Zendesk, fresh desk: Freshdesk}
 support-handoff-context:
-  aliases: [warm handoff, warm transfer, context handoff, handoff summary]
+  aliases: [warm handoff, context handoff, handoff summary]
+  weak_aliases: [warm transfer]
+  context: [support, agent, customer, ticket, call, bot]
 staged-rollout:
-  aliases: [canary, canary release, canary deployment, phased rollout, gradual rollout, percentage rollout,
-            dark launch, feature flag, feature toggle, LaunchDarkly]
+  aliases: [canary release, canary deployment, phased rollout, gradual rollout, percentage rollout]
+  weak_aliases: [canary, canaries]
+  context: [release, releases, deploy, deploys, deployment, rollout, traffic, percent, version, users]
   mishearings: {launch darkly: LaunchDarkly}
 user-acceptance-testing:
-  aliases: [UAT, acceptance testing, acceptance test, user testing]
+  aliases: [UAT]
+  weak_aliases: [acceptance testing, acceptance test]
+  context: [user, users, business, managers, sign-off, launch, rollout, stakeholders]
 workflow-discovery:
-  aliases: [discovery phase, discovery session, process mapping, requirements gathering, shadowing users,
-            shadowed the users, user interviews]
+  aliases: [process mapping, requirements gathering, shadowing users, shadowed the users]
+  weak_aliases: [discovery phase, discovery session, user interviews]
+  context: [workflow, process, requirements, users, dispatchers, operators, staff]
 minimum-viable-pilot:
-  aliases: [MVP, minimum viable product, proof of concept, POC, pilot project, pilot program]
+  aliases: [pilot project, pilot program, minimum viable pilot]
 reusable-product-primitive:
-  aliases: [product primitive, primitives, reusable component, shared library, platform component]
+  aliases: [product primitive]
+  weak_aliases: [primitives, shared library, reusable component, platform component]
+  context: [product, platform, customers, reuse, reusable]
 outcome-based-measurement:
-  aliases: [outcome metrics, outcome-based, KPI, north star metric, success metrics, ROI]
+  aliases: [outcome metrics, outcome-based, north star metric]
+  related: [KPI, ROI, success metrics]
 root-cause-analysis:
-  aliases: [RCA, root cause, post-mortem, incident review, five whys, 5 whys]
+  aliases: [RCA, root cause analysis]
+  related: [post-mortem, incident review, five whys, 5 whys]
+  weak_aliases: [root cause]
+  context: [outage, incident, bug, production, failure, error, post-mortem, defect]
 business-rule-validation:
-  aliases: [business rules, business logic, rules engine, validation rules, Drools]
+  aliases: [validation rules, business rule validation]
+  weak_aliases: [business rules, rules engine, Drools]
+  context: [validate, validation, check, checks, enforce]

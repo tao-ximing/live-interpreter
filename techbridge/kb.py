@@ -10,6 +10,23 @@ three rules that make one alias cover its spoken forms (see data/aliases.yaml):
   * an ALL-CAPS alias is case-sensitive ("a rag" is not RAG) and also matches the
     spelled-out ASR forms "S.S.O." / "S S O".
 
+Three ways into a card, recorded on the hit as `via`:
+
+  * "alias"   — a synonym: saying it is saying the concept;
+  * "related" — a product, protocol or mechanism used only for this concept (pgvector ->
+    vector search, Debezium -> CDC). The card is shown labelled as related; it says nothing
+    about what the candidate did with it. Multi-purpose brands (Redis, Cloudflare, Okta)
+    are not related terms of any card;
+  * "weak"    — an everyday word ("backup", "monitoring", "canary") that only fires when one
+    of the card's context words is in the same SENTENCE and none of its veto phrases is
+    ("database backup" yes, "our backup plan was to hire a contractor" no). Co-occurrence is
+    not proof of meaning: a weak hit is a candidate the explainer may drop.
+
+Context and veto words are always case-insensitive.
+
+A hit means the term was SAID, not that the candidate built or used it ("I have never used
+RAG" still shows the RAG card); what they claim is the explainer's job.
+
 Mishearings are returned as hints for the model's correction step, never as card
 triggers; the caller re-matches the corrected text.
 """
@@ -25,6 +42,8 @@ CONCEPTS_PATH = Path(__file__).resolve().parent / "data" / "concepts.jsonl"
 _REQUIRED = ("id", "concept", "kind", "aliases", "mishearings", "plain_definition", "analogy")
 _SEP = re.compile(r"[\s-]+")
 _ACRONYM = re.compile(r"[A-Z]{2,5}")
+_SENTENCE = re.compile(r"[^.!?;]+[.!?;]*")
+_VIA_RANK = {"alias": 0, "related": 1, "weak": 2}
 
 
 @dataclass(frozen=True)
@@ -34,6 +53,10 @@ class Card:
     kind: str                      # "term" (matchable) | "case" (FDE story, never matched)
     domain: str
     aliases: tuple[str, ...]
+    related: tuple[str, ...]                   # single-purpose products / protocols / mechanisms
+    weak_aliases: tuple[str, ...]              # need a context word in the same sentence
+    context: tuple[str, ...]
+    veto: tuple[str, ...]                      # phrases that cancel a weak alias in the sentence
     mishearings: tuple[tuple[str, str], ...]   # (heard, canonical)
     technical: str
     plain_definition: str
@@ -51,14 +74,15 @@ class Hit:
     start: int
     end: int
     text: str                      # the span as it appears in the utterance
+    via: str = "alias"             # "alias" | "related" | "weak"
 
 
-def alias_pattern(alias: str) -> re.Pattern[str]:
+def alias_pattern(alias: str, ignore_case: bool = False) -> re.Pattern[str]:
     if _ACRONYM.fullmatch(alias):
         body = r"[.\s-]?".join(re.escape(ch) for ch in alias) + r"\.?"
     else:
         body = r"[\s-]?".join(re.escape(tok) for tok in _SEP.split(alias.strip()))
-    flags = 0 if alias.isupper() else re.IGNORECASE
+    flags = re.IGNORECASE if ignore_case or not alias.isupper() else 0
     return re.compile(r"(?<![\w-])" + body + r"(?:e?s)?(?![\w-])", flags)
 
 
@@ -70,7 +94,9 @@ def _card(raw: dict, where: str) -> Card:
         raise ValueError(f"{where}: kind must be 'term' or 'case', got {raw['kind']!r}")
     return Card(
         id=raw["id"], concept=raw["concept"], kind=raw["kind"], domain=raw.get("domain", ""),
-        aliases=tuple(raw["aliases"]), mishearings=tuple(raw["mishearings"].items()),
+        aliases=tuple(raw["aliases"]), related=tuple(raw.get("related", ())),
+        weak_aliases=tuple(raw.get("weak_aliases", ())), context=tuple(raw.get("context", ())),
+        veto=tuple(raw.get("veto", ())), mishearings=tuple(raw["mishearings"].items()),
         technical=raw.get("technical", ""), plain_definition=raw["plain_definition"],
         analogy=raw["analogy"], business_value=raw.get("business_value", ""),
         risk=raw.get("risk", ""), acceptance_check=raw.get("acceptance_check", ""),
@@ -99,7 +125,14 @@ class ConceptKB:
     def __init__(self, cards: tuple[Card, ...]):
         self.cards = cards
         self._by_id = {c.id: c for c in cards}
-        self._alias_pats = [(alias_pattern(a), c) for c in cards if c.kind == "term" for a in c.aliases]
+        terms = [c for c in cards if c.kind == "term"]
+        self._direct_pats = ([(alias_pattern(a), c, "alias") for c in terms for a in c.aliases]
+                             + [(alias_pattern(a), c, "related") for c in terms for a in c.related])
+        self._weak_pats = [(alias_pattern(a), c) for c in terms for a in c.weak_aliases]
+        self._context_pats = {c.id: [alias_pattern(w, ignore_case=True) for w in c.context]
+                              for c in terms if c.context}
+        self._veto_pats = {c.id: [alias_pattern(w, ignore_case=True) for w in c.veto]
+                           for c in terms if c.veto}
         self._hint_pats = [(alias_pattern(heard), heard, canon, c)
                            for c in cards if c.kind == "term" for heard, canon in c.mishearings]
 
@@ -118,15 +151,31 @@ class ConceptKB:
         recall" is both cards).
         """
         first: dict[str, Hit] = {}
-        for pat, card in self._alias_pats:
+
+        def keep_first(hit: Hit) -> None:
+            cur = first.get(hit.card.id)
+            if cur is None or (hit.start, _VIA_RANK[hit.via]) < (cur.start, _VIA_RANK[cur.via]):
+                first[hit.card.id] = hit
+
+        for pat, card, via in self._direct_pats:
             m = pat.search(text)
-            if m and (card.id not in first or m.start() < first[card.id].start):
-                first[card.id] = Hit(card, m.start(), m.end(), m.group(0))
+            if m:
+                keep_first(Hit(card, m.start(), m.end(), m.group(0), via))
+        for sent in _SENTENCE.finditer(text):
+            s = sent.group(0)
+            for pat, card in self._weak_pats:
+                m = pat.search(s)
+                if m and self._has(self._context_pats, card.id, s) and not self._has(self._veto_pats, card.id, s):
+                    keep_first(Hit(card, sent.start() + m.start(), sent.start() + m.end(), m.group(0), "weak"))
         hits = list(first.values())
         kept = [h for h in hits if not any(
             o.card.id != h.card.id and o.start <= h.start and h.end <= o.end
             and (o.end - o.start) > (h.end - h.start) for o in hits)]
         return sorted(kept, key=lambda h: (h.start, h.card.id))
+
+    @staticmethod
+    def _has(pats: dict[str, list[re.Pattern[str]]], card_id: str, sentence: str) -> bool:
+        return any(p.search(sentence) for p in pats.get(card_id, ()))
 
     def mishearing_hints(self, text: str) -> dict[str, str]:
         """{heard span: canonical} for likely ASR mishearings in the text, for the model to

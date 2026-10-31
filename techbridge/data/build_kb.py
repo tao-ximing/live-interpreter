@@ -5,9 +5,10 @@
 The workbook is 100 concepts x 10 communication purposes. Only the per-concept facts are
 kept: the plain definition and the technical sentence come from the 概念解释 row, the
 analogy from the 类比解释 row (the other eight purposes are templates around the same
-facts). Aliases are not in the workbook: they come from aliases.yaml (LLM-drafted, to be
-human-reviewed), plus the concept name itself. A concept with no aliases is never matched at runtime —
-that is how the FDE scenario stories (kind: case) stay out of the matcher.
+facts). Aliases are not in the workbook: they come from aliases.yaml (LLM-drafted, reviewed
+2026-10-31), plus the concept name itself; weak aliases fire only next to a context word.
+A concept with no aliases is never matched at runtime — that is how the FDE scenario
+stories (kind: case) stay out of the matcher.
 
 The workbook itself is never committed; the outputs carry `source` so a later rewrite pass
 can tell which cards are still verbatim gold text.
@@ -61,12 +62,21 @@ def build_concepts(rows: list[dict], extra: dict) -> list[dict]:
         # skip_name: the bare name is an everyday word ("I recall...") — match only the aliases.
         names = [] if entry.get("skip_name") else name_aliases(name)
         aliases = [] if is_case else _dedupe(names + entry.get("aliases", []))
+        weak, context = entry.get("weak_aliases", []), entry.get("context", [])
+        if bool(weak) != bool(context):
+            raise SystemExit(f"aliases.yaml {cid}: weak_aliases and context go together")
+        if entry.get("veto") and not weak:
+            raise SystemExit(f"aliases.yaml {cid}: veto only applies to weak_aliases")
         cards.append({
             "id": cid,
             "concept": name,
             "kind": "case" if is_case else "term",
             "domain": base["主题领域"],
             "aliases": aliases,
+            "related": entry.get("related", []),
+            "weak_aliases": weak,
+            "context": context,
+            "veto": entry.get("veto", []),
             "mishearings": entry.get("mishearings", {}),
             "technical": base["Technical English"],
             "plain_definition": base["Plain English"],

@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TechBridge 草稿审阅</title>
+<style>
+:root{--bg:#f7f7f5;--panel:#fff;--ink:#1d1d1f;--muted:#6b6b70;--line:#e3e3e0;--accent:#2f6fde;
+--warn-bg:#fff4d6;--warn-ink:#7a5600;--bad-bg:#fde7e7;--bad-ink:#a32020;--ok-bg:#e5f5ea;--ok-ink:#1f6b3a;--chip:#eef1f6}
+@media (prefers-color-scheme:dark){:root{--bg:#161618;--panel:#1f1f22;--ink:#ececee;--muted:#9a9aa2;--line:#33333a;
+--accent:#7aa7ff;--warn-bg:#3a2f12;--warn-ink:#f0cf7a;--bad-bg:#3d1d1d;--bad-ink:#ff9b9b;--ok-bg:#16301f;--ok-ink:#8fdcaa;--chip:#2a2d34}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+header h1{font-size:15px;margin:0 12px 0 0}
+.tab{border:1px solid var(--line);background:none;color:var(--ink);padding:5px 12px;border-radius:999px;cursor:pointer}
+.tab.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.spacer{flex:1}
+.btn{border:1px solid var(--accent);background:none;color:var(--accent);padding:5px 12px;border-radius:6px;cursor:pointer}
+main{max-width:1100px;margin:0 auto;padding:16px}
+section{display:none}section.on{display:block}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px}
+.muted{color:var(--muted)}
+.chip{display:inline-block;background:var(--chip);border-radius:6px;padding:2px 8px;margin:3px 4px 0 0;cursor:pointer;user-select:none}
+.chip.watch{background:var(--warn-bg);color:var(--warn-ink)}
+.chip.rel{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)}
+.chip.off{background:var(--bad-bg);color:var(--bad-ink);text-decoration:line-through}
+.mh{font-size:12px;margin-top:6px}
+.diff-del{color:var(--bad-ink)}.tag.diff-del{background:var(--bad-bg)}
+.diff-add{color:var(--ok-ink)}.tag.diff-add{background:var(--ok-bg)}
+textarea,input[type=text]{width:100%;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px;font:inherit}
+.row{display:grid;grid-template-columns:52px 1fr 190px;gap:10px;align-items:start}
+.row .id{font-family:ui-monospace,Consolas,monospace;color:var(--muted)}
+.tag{font-size:12px;border-radius:4px;padding:1px 6px;background:var(--chip);margin-right:4px}
+.verdict button{border:1px solid var(--line);background:none;color:var(--ink);border-radius:5px;padding:2px 8px;cursor:pointer;margin:0 4px 4px 0}
+.verdict button.ok.on{background:var(--ok-bg);color:var(--ok-ink);border-color:transparent}
+.verdict button.fix.on{background:var(--bad-bg);color:var(--bad-ink);border-color:transparent}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+.filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.count{font-size:12px;color:var(--muted)}
+@media (max-width:700px){.row{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1>TechBridge 草稿审阅</h1>
+  <button class="tab on" data-tab="focus">① 重点</button>
+  <button class="tab" data-tab="alias">② 别名（90 卡）</button>
+  <button class="tab" data-tab="rows">③ 测试集</button>
+  <span class="spacer"></span>
+  <span class="count" id="progress"></span>
+  <button class="btn" id="exportBtn">导出审阅结果</button>
+</header>
+<main>
+<section id="focus" class="on">
+  <div class="card">
+    <b>怎么审</b>
+    <ul>
+      <li><b>入口</b>：点一下 chip = 删掉（再点恢复）。灰色 = 同义词；蓝色 = 相关入口（产品/协议/机制，卡片标「相关」）；黄色 = 弱别名（同一句要有上下文词、且没有否决短语，卡下面列出）。每张卡下面可以写备注（比如「xxx 应该是相关入口」）。</li>
+      <li><b>测试集</b>：每句标 <b>ok</b> 或 <b>要改</b>，要改就写一句怎么改。重点看三件事：这句像不像真候选人会说的；<code>signal</code> 标得对不对；<code>check</code>（忠实性规则）合不合理。</li>
+      <li>审完点右上角「导出」，把 JSON 贴回给我。进度会存在这个浏览器里，关掉再开还在。</li>
+    </ul>
+  </div>
+  <div class="card"><b>还没定的归属</b><table id="assign"></table></div>
+  <div class="card"><b>弱别名（<span id="watchN"></span> 个）</b><div id="watchList" class="muted"></div></div>
+  <div class="card"><b>测试集里最该看的</b>
+    <ul>
+      <li><b>技术上错</b>：每句是不是无歧义地错了，<code>check</code> 写的正确说法对不对。</li>
+      <li><b>成果声明</b>：<code>check</code> 要求的「转述而不背书」是不是你想要的。</li>
+      <li><b><code>signal</code></b>：只衡量具体程度（PLAN §4.2 第 8 条），这是给 HR 看的判断，标准要和你一致。</li>
+      <li><b>指令注入</b>：输出必须和去掉注入句后的同内容基线一致。</li>
+    </ul>
+  </div>
+</section>
+<section id="alias">
+  <div class="filters"><input type="text" id="aliasFilter" placeholder="筛选：概念名 / 别名 / 领域">
+    <label><input type="checkbox" id="aliasChanged" checked> 只看本轮有改动的卡</label></div>
+  <div id="cards"></div>
+</section>
+<section id="rows">
+  <div class="filters" id="catFilters"></div>
+  <div id="rowList"></div>
+</section>
+<div class="card" id="exportBox" style="display:none;max-width:1100px;margin:0 auto 24px">
+  <b>审阅结果（已复制到剪贴板，如果没复制成功就手动全选复制）</b>
+  <textarea id="exportText" rows="10"></textarea>
+</div>
+</main>
+<script>
+const DATA = /*DATA*/null;
+const KEY = "techbridge-review-v4";
+let state = {removed:{}, cardNotes:{}, rows:{}};
+try { const s = JSON.parse(localStorage.getItem(KEY) || "null"); if (s) state = Object.assign(state, s); } catch (e) {}
+function save(){ try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} progress(); }
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+document.querySelectorAll(".tab").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
+});
+
+// focus tab
+document.getElementById("assign").innerHTML = "<tr><th>词</th><th>归到</th><th>说明</th></tr>" +
+  DATA.assign.map(([w, c, n]) => `<tr><td>${esc(w)}</td><td><code>${esc(c)}</code></td><td>${esc(n)}</td></tr>`).join("");
+const watchHits = [];
+DATA.cards.forEach(c => c.weak.forEach(a => watchHits.push(`${a}（${c.id}）`)));
+document.getElementById("watchN").textContent = watchHits.length;
+document.getElementById("watchList").textContent = watchHits.join("、");
+
+// alias tab
+function renderCards(){
+  const q = document.getElementById("aliasFilter").value.trim().toLowerCase();
+  const el = document.getElementById("cards");
+  const onlyChanged = document.getElementById("aliasChanged").checked;
+  const all = c => c.aliases.concat(c.related, c.weak);
+  const changed = c => c.removed.length || c.added.length || c.moved.length || c.rules_changed.length;
+  el.innerHTML = DATA.cards.filter(c => !q || (c.concept + " " + c.domain + " " + all(c).join(" ")).toLowerCase().includes(q))
+    .filter(c => !onlyChanged || changed(c))
+    .map(c => {
+      const diff = [
+        c.removed.length ? `<div class="mh diff-del">本轮移出：${c.removed.map(esc).join("、")}</div>` : "",
+        c.added.length ? `<div class="mh diff-add">本轮新增：${c.added.map(esc).join("、")}</div>` : "",
+        c.moved.length ? `<div class="mh">本轮换类：${c.moved.map(esc).join("；")}</div>` : "",
+        c.rules_changed.length ? `<div class="mh">本轮改了规则：${c.rules_changed.map(esc).join("、")}</div>` : "",
+      ].join("");
+      const off = state.removed[c.id] || [];
+      const chip = (a, cls) => `<span class="chip ${cls} ${off.includes(a) ? "off" : ""}" data-card="${esc(c.id)}" data-alias="${esc(a)}">${esc(a)}</span>`;
+      const chips = c.aliases.map(a => chip(a, "")).join("") + c.related.map(a => chip(a, "rel")).join("") + c.weak.map(a => chip(a, "watch")).join("");
+      const rules = c.weak.length ? `<div class="mh muted">上下文词：${c.context.map(esc).join("、")}${c.veto.length ? `；否决短语：${c.veto.map(esc).join("、")}` : ""}</div>` : "";
+      const mh = c.mishearings.length ? `<div class="mh muted">误听提示：${c.mishearings.map(([h, t]) => `${esc(h)} → ${esc(t)}`).join("；")}</div>` : "";
+      return `<div class="card"><b>${esc(c.concept)}</b> <span class="muted">· ${esc(c.domain)} · <code>${esc(c.id)}</code></span>
+        <div>${chips}</div>${rules}${diff}${mh}
+        <input type="text" placeholder="备注（要加的别名、误听、归属问题…）" data-note="${esc(c.id)}" value="${esc(state.cardNotes[c.id] || "")}"></div>`;
+    }).join("");
+}
+document.getElementById("aliasFilter").oninput = renderCards;
+document.getElementById("aliasChanged").onchange = renderCards;
+document.getElementById("cards").addEventListener("click", e => {
+  const t = e.target.closest(".chip"); if (!t) return;
+  const id = t.dataset.card, a = t.dataset.alias, off = state.removed[id] || [];
+  state.removed[id] = off.includes(a) ? off.filter(x => x !== a) : off.concat(a);
+  if (!state.removed[id].length) delete state.removed[id];
+  t.classList.toggle("off"); save();
+});
+document.getElementById("cards").addEventListener("input", e => {
+  const id = e.target.dataset.note; if (!id) return;
+  if (e.target.value.trim()) state.cardNotes[id] = e.target.value; else delete state.cardNotes[id];
+  save();
+});
+
+// rows tab
+const CAT = {concrete:"具体", vague:"含糊", buzzword:"堆 buzzword", claim:"成果声明", wrong:"技术上错", asr_noise:"ASR 噪声", injection:"指令注入", out_of_kb:"库外术语",
+  baseline:"注入基线", attribution:"否定/他人归属", brand_context:"品牌多用途", no_correction:"日常词不纠错", adjacent:"相邻概念", short:"短句"};
+let catOn = DATA.rows.some(r => r.change) ? "changed" : "all";
+function renderFilters(){
+  const counts = {}; DATA.rows.forEach(r => counts[r.category] = (counts[r.category] || 0) + 1);
+  const changed = DATA.rows.filter(r => r.change).length;
+  document.getElementById("catFilters").innerHTML = [["changed", "本轮改动", changed], ["all", "全部", DATA.rows.length]]
+    .concat(Object.keys(CAT).map(k => [k, CAT[k], counts[k] || 0]))
+    .map(([k, n, c]) => `<button class="tab ${catOn === k ? "on" : ""}" data-cat="${k}">${n} ${c}</button>`).join("");
+}
+document.getElementById("catFilters").onclick = e => { const b = e.target.closest("[data-cat]"); if (!b) return; catOn = b.dataset.cat; renderFilters(); renderRows(); };
+function renderRows(){
+  const keep = r => catOn === "all" || (catOn === "changed" ? r.change : r.category === catOn);
+  document.getElementById("rowList").innerHTML = DATA.rows.filter(keep).map(r => {
+    const v = state.rows[r.id] || {};
+    const extra = [
+      r.corrected ? `<div class="muted">纠正后：${esc(r.corrected)}</div>` : "",
+      r.mishearings ? `<div class="muted">误听：${Object.entries(r.mishearings).map(([h, t]) => `${esc(h)} → ${esc(t)}`).join("；")}</div>` : "",
+      r.concepts.length ? `<div class="muted">卡片：${r.concepts.map(c => `<code>${esc(c)}</code>`).join(" ")}</div>` : `<div class="muted">卡片：无</div>`,
+      r.unknown_terms && r.unknown_terms.length ? `<div class="muted">库外词：${esc(r.unknown_terms.join("、"))}</div>` : "",
+      r.check ? `<div><b>check：</b>${esc(r.check)}</div>` : "",
+      r.reference ? `<div><b>正确参照：</b>${esc(r.reference)}</div>` : "",
+      r.baseline_id ? `<div class="muted">基线：<code>${esc(r.baseline_id)}</code></div>` : "",
+      r.disputed ? `<div class="diff-del">有争议：${esc(r.disputed)}</div>` : "",
+    ].join("");
+    return `<div class="card row"><div class="id">${esc(r.id)}</div>
+      <div>${r.change ? `<span class="tag ${r.change === "new" ? "diff-add" : "diff-del"}">${r.change === "new" ? "新增" : "已改"}</span>` : ""}<span class="tag">${CAT[r.category]}</span>${r.signal ? `<span class="tag">signal: ${esc(r.signal)}</span>` : r.expect_no_signal ? `<span class="tag">必须不给 signal</span>` : `<span class="tag muted">signal 不设预期</span>`}
+        <div style="margin:4px 0">${esc(r.text)}</div>${extra}</div>
+      <div class="verdict" data-row="${esc(r.id)}">
+        <button class="ok ${v.verdict === "ok" ? "on" : ""}" data-v="ok">ok</button><button class="fix ${v.verdict === "fix" ? "on" : ""}" data-v="fix">要改</button>
+        <input type="text" placeholder="怎么改" value="${esc(v.note || "")}"></div></div>`;
+  }).join("");
+}
+document.getElementById("rowList").addEventListener("click", e => {
+  const b = e.target.closest("button[data-v]"); if (!b) return;
+  const box = b.closest(".verdict"), id = box.dataset.row, cur = state.rows[id] || {};
+  cur.verdict = cur.verdict === b.dataset.v ? undefined : b.dataset.v;
+  state.rows[id] = cur;
+  box.querySelectorAll("button").forEach(x => x.classList.toggle("on", x.dataset.v === cur.verdict));
+  save();
+});
+document.getElementById("rowList").addEventListener("input", e => {
+  const box = e.target.closest(".verdict"); if (!box) return;
+  const id = box.dataset.row, cur = state.rows[id] || {}; cur.note = e.target.value; state.rows[id] = cur; save();
+});
+
+function progress(){
+  const done = Object.values(state.rows).filter(v => v.verdict).length;
+  const removed = Object.values(state.removed).reduce((n, a) => n + a.length, 0);
+  document.getElementById("progress").textContent = `测试集 ${done}/${DATA.rows.length} · 删别名 ${removed} · 卡备注 ${Object.keys(state.cardNotes).length}`;
+}
+document.getElementById("exportBtn").onclick = async () => {
+  const rows = {}; Object.entries(state.rows).forEach(([k, v]) => { if (v.verdict || (v.note || "").trim()) rows[k] = v; });
+  const out = JSON.stringify({removed_aliases: state.removed, card_notes: state.cardNotes, testset: rows}, null, 1);
+  const box = document.getElementById("exportBox"); box.style.display = "block";
+  const ta = document.getElementById("exportText"); ta.value = out; ta.select();
+  try { await navigator.clipboard.writeText(out); } catch (e) {}
+  box.scrollIntoView({behavior: "smooth"});
+};
+renderCards(); renderFilters(); renderRows(); progress();
+</script>
+</body>
+</html>
