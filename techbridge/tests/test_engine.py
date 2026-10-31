@@ -176,3 +176,65 @@ def test_server_requires_the_token_and_relays_events(kb, tmp_path, monkeypatch):
     seen = asyncio.run(scenario())
     assert seen == ["final", "cards", "explained"]
     assert (tmp_path / "TechBridge" / "feedback.jsonl").exists()
+
+
+def test_explain_worker_survives_an_unexpected_error(kb):
+    class Flaky(Explainer):
+        calls = 0
+
+        def explain(self, raw, history=()):
+            Flaky.calls += 1
+            if Flaky.calls == 1:
+                raise RuntimeError("boom")
+            return super().explain(raw, history)
+
+    events = []
+    eng = Engine(EngineConfig(), Flaky(kb, SlowBackend()), events.append)
+    eng.submit_text("first turn about the RAG bot")
+    time.sleep(0.4)
+    eng.submit_text("second turn about the RAG bot")
+    time.sleep(0.4)
+    eng.close()
+    kinds = [e["type"] for e in events]
+    assert "error" in kinds and kinds[-1] == "explained"
+
+
+def test_settings_are_type_checked_and_bad_files_ignored(tmp_path):
+    from techbridge.engine.server import coerce_settings
+    from techbridge.settings import Settings, load_settings
+    assert coerce_settings({"enable_mic": "false"})[1]
+    assert coerce_settings({"loopback_device": "3"})[1]
+    assert coerce_settings({"loopback_device": True})[1]
+    ok, err = coerce_settings({"loopback_device": 3, "enable_mic": False, "job_description": "x" * 50000, "junk": 1})
+    assert err is None and ok["loopback_device"] == 3 and len(ok["job_description"]) == 20000 and "junk" not in ok
+    for content in ("[]", '{"enable_mic": "yes", "unknown": 1}', "not json"):
+        p = tmp_path / "s.json"
+        p.write_text(content, encoding="utf-8")
+        assert isinstance(load_settings(p), Settings)
+
+
+def test_start_is_idempotent_and_key_changes_wait_for_stop(kb, tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    starts = []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+
+        def factory():
+            eng = Engine(EngineConfig(preview_model=None, enable_mic=False), Explainer(kb, SlowBackend()),
+                         app.emit_threadsafe, capture_factory=lambda: FakeCapture([]),
+                         asr_factory=lambda name: FakeAsr({}))
+            original = eng._start
+            eng._start = lambda: (starts.append(1), time.sleep(0.2), original())
+            return eng
+
+        app = App(loop, kb=kb, engine_factory=factory)
+        await asyncio.gather(app.handle({"cmd": "start"}), app.handle({"cmd": "start"}))
+        refused = await app.handle({"cmd": "set_api_key", "key": "k" * 30})
+        await app.handle({"cmd": "stop"})
+        app.reset_engine()
+        return refused
+
+    refused = asyncio.run(scenario())
+    assert len(starts) == 1
+    assert refused["type"] == "error" and "Stop listening" in refused["text"]

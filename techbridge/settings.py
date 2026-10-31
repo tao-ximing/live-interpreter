@@ -41,8 +41,13 @@ def load_settings(path: Path | None = None) -> Settings:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return Settings()
+    if not isinstance(raw, dict):            # hand-edited or corrupted file: start from defaults
+        return Settings()
     known = {k: v for k, v in raw.items() if k in Settings.__dataclass_fields__}
-    return Settings(**known)
+    try:
+        return Settings(**known)
+    except TypeError:
+        return Settings()
 
 
 def save_settings(s: Settings, path: Path | None = None) -> None:

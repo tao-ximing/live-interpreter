@@ -144,3 +144,19 @@ def test_unsupported_names_are_flagged_card_names_allowed():
     assert check("The candidate says they used Vector Search.", ["we used pgvector"], ["Vector search"]).ok
     assert check("The candidate says they built it. It ran daily.", ["I built it, it ran daily"]).ok
     assert check("The candidate did DevOps-related work.", ["I did DevOps-y things"]).ok
+
+
+def test_malformed_model_reply_degrades_to_cards_instead_of_raising(kb):
+    for bad in ({"relevant_cards": 5}, {"new_terms": 42}, {"relevant_cards": True, "corrected": "RAG"}):
+        out = Explainer(kb, FakeBackend(reply(**bad))).explain("RAG on the API")
+        assert out.error and out.plain is None and [c.id for c in out.cards] == ["rag"]
+
+
+def test_new_terms_need_a_whole_word_match(kb):
+    fake = FakeBackend(reply(corrected="We are going to use Go.", plain="",
+                             new_terms=[{"term": "Go", "explanation": "a language"},
+                                        {"term": "R", "explanation": "invented"}]))
+    out = Explainer(kb, fake).explain("We are going to use Go.")
+    assert out.new_terms == (("Go", "a language"),)
+    fake.reply.update(corrected="We are going home.")
+    assert Explainer(kb, fake).explain("We are going home.").new_terms == ()

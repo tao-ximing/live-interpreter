@@ -104,3 +104,45 @@ def test_shipped_manifest_is_well_formed():
         for f in spec["files"]:
             assert f["url"].startswith("https://") and f["size"] > 0, (group, f)
             assert f.get("sha256") or f["size"] < 1_000_000, (group, f["path"])   # big files are hashed
+
+
+def test_complete_part_from_a_crash_is_verified_without_a_request(tmp_path, manifest):
+    root = tmp_path / "store"
+    part = root / "m" / "model.bin.part"
+    part.parent.mkdir(parents=True)
+    part.write_bytes(manifest["u1"])
+    session = FakeSession(manifest)
+    downloads.download("g", lambda *a: None, root=root, session=session)
+    assert (root / "m/model.bin").read_bytes() == manifest["u1"]
+    assert "u1" not in [r for r in session.ranges if r]             # no Range request for the full file
+    assert session.ranges.count(None) == 2                          # only u2 and u3 were fetched
+
+
+def test_http_416_resets_the_partial_file(tmp_path, manifest):
+    class Refuses(FakeSession):
+        def get(self, url, headers=None, **kw):
+            if headers and headers.get("Range"):
+                return FakeResponse(b"", 416)
+            return super().get(url, headers, **kw)
+
+    root = tmp_path / "store"
+    part = root / "m" / "model.bin.part"
+    part.parent.mkdir(parents=True)
+    part.write_bytes(manifest["u1"][:10])
+    with pytest.raises(RuntimeError, match="restart"):
+        downloads.download("g", lambda *a: None, root=root, session=Refuses(manifest))
+    assert not part.exists()
+    downloads.download("g", lambda *a: None, root=root, session=Refuses(manifest))   # the retry works
+    assert downloads.installed("g", root)
+
+
+def test_interrupted_extraction_is_redone_and_not_counted_as_installed(tmp_path, manifest):
+    root = tmp_path / "store"
+    downloads.download("g", lambda *a: None, root=root, session=FakeSession(manifest))
+    (root / "rt" / "rt.zip.extracted").unlink()                       # as if killed mid-extraction
+    (root / "rt" / "llama-server.exe").unlink()
+    assert not downloads.installed("g", root)
+    session = FakeSession(manifest)
+    downloads.download("g", lambda *a: None, root=root, session=session)
+    assert (root / "rt" / "llama-server.exe").exists() and downloads.installed("g", root)
+    assert session.ranges == []                                       # nothing re-downloaded

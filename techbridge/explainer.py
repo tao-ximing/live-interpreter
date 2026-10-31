@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
 from .backends import BackendError, ChatBackend
-from .faithfulness import Verdict, check
+from .faithfulness import Verdict, check, mentions
 from .kb import ConceptKB, Hit
 
 MIN_WORDS_FOR_SIGNAL = 4
@@ -124,10 +124,12 @@ class Explainer:
         try:
             result = self.backend.complete(self.messages(raw, hits, list(history)))
             out = parse_json(result.text)
-        except (BackendError, ValueError) as e:
+            return self._post_process(raw, hits, out, result.ttft_s, result.total_s, result.usage)
+        except (BackendError, ValueError, TypeError, AttributeError) as e:
+            # network trouble, or a reply with the wrong shape ("relevant_cards": 5): cards only
+            reason = str(e) if isinstance(e, BackendError) else f"unexpected reply from the model ({e})"
             return Explained(raw=raw, corrected=raw, plain=None, cards=self.cards_only(raw), new_terms=(),
-                             signal=None, follow_up=None, error=str(e))
-        return self._post_process(raw, hits, out, result.ttft_s, result.total_s, result.usage)
+                             signal=None, follow_up=None, error=reason)
 
     def _post_process(self, raw: str, hits: list[Hit], out: dict, ttft: float, total: float,
                       usage: dict) -> Explained:
@@ -145,7 +147,7 @@ class Explainer:
         new_terms = tuple(
             (str(t.get("term", "")).strip(), str(t.get("explanation", "")).strip())
             for t in out.get("new_terms") or [] if isinstance(t, dict)
-            and str(t.get("term", "")).strip() and str(t.get("term")).strip().lower() in said_l
+            and str(t.get("term", "")).strip() and mentions(said_l, str(t.get("term")))
             and not any(str(t.get("term")).strip().lower() == w.lower() for w in card_words))
         signal = out.get("signal")
         signal = signal if signal in SIGNALS else None

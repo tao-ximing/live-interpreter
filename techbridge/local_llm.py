@@ -1,18 +1,24 @@
-"""Local LLM: Qwen3-4B-Instruct GGUF on llama-server (OpenAI-compatible, port 8092).
+"""Local LLM: Qwen3-4B-Instruct GGUF on llama-server (OpenAI-compatible).
 
 Neither the weight nor the server binary is a hard-coded path. Resolution order:
   GGUF    1. $TECHBRIDGE_LLM_GGUF   2. app store models\\llm\\<GGUF_NAME> (first-run download, group
           "local")   3. dev machines: the blob Ollama already holds for the workspace registry key
   server  1. app store models\\llama.cpp\\llama-server.exe (same download group)
           2. dev machines: interpreter.bootstrap.find_llama_server (shared llama.cpp build)
-A server started here is terminated when the engine process exits.
+
+The server is always our own process on a free port only this engine knows, so transcripts never
+go to whatever else might answer on a well-known port. On Windows it runs inside a Job Object
+with kill-on-close: when the engine is terminated (the app's TerminateProcess skips atexit),
+Windows ends the model server too and its VRAM is freed.
 """
 from __future__ import annotations
 
 import atexit
 import json
 import os
+import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -20,11 +26,13 @@ import requests
 
 from .downloads import store_dir
 
-PORT = 8092
 CTX = 8192
 GGUF_NAME = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
 REGISTRY_KEY = "qwen3-4b-instruct"
 START_TIMEOUT_S = 120
+
+_server: tuple[subprocess.Popen, int] | None = None     # (process, port) started by this engine
+_job = None                                              # Windows job handle, kept open for our lifetime
 
 
 def _ollama_blob(tag: str) -> Path | None:
@@ -82,34 +90,89 @@ def find_server() -> Path | None:
     return find_llama_server()
 
 
-def _alive(session: requests.Session) -> bool:
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _kill_with_us(proc: subprocess.Popen) -> None:
+    """Windows: tie the child's lifetime to ours (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)."""
+    global _job
+    if sys.platform != "win32":
+        return
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_ulonglong) for n in ("r_ops", "w_ops", "o_ops", "r_bytes", "w_bytes", "o_bytes")]
+
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", BasicLimits), ("IoInfo", IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    if _job is None:
+        _job = kernel32.CreateJobObjectW(None, None)
+        info = ExtendedLimits()
+        info.BasicLimitInformation.LimitFlags = 0x2000          # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        kernel32.SetInformationJobObject(_job, 9, ctypes.byref(info), ctypes.sizeof(info))   # extended limits
+    kernel32.AssignProcessToJobObject(_job, wintypes.HANDLE(int(proc._handle)))  # type: ignore[attr-defined]
+
+
+def _alive(session: requests.Session, port: int) -> bool:
     try:
-        return session.get(f"http://127.0.0.1:{PORT}/health", timeout=2).ok
+        return session.get(f"http://127.0.0.1:{port}/health", timeout=2).ok
     except requests.RequestException:
         return False
 
 
-def ensure_local_llm() -> str | None:
-    """Start (or reuse) the local llama-server. Returns an error message, or None when ready."""
+def ensure_local_llm() -> tuple[str | None, str | None]:
+    """Start (or reuse our own) llama-server. Returns (base_url, None) when ready, else (None, error)."""
+    global _server
     session = requests.Session()
-    if _alive(session):
-        return None
+    if _server is not None:
+        proc, port = _server
+        if proc.poll() is None and _alive(session, port):
+            return f"http://127.0.0.1:{port}/v1", None
+        _server = None
     gguf, exe = find_gguf(), find_server()
     if gguf is None or exe is None:
-        return "The on-this-PC model is not installed yet: download it from Settings."
-    log = (store_dir().parent / "llama-server.log")
+        return None, "The on-this-PC model is not installed yet: download it from Settings."
+    port = _free_port()
+    log = store_dir().parent / "llama-server.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w", encoding="utf-8") as err:
-        proc = subprocess.Popen([str(exe), "-m", str(gguf), "-ngl", "99", "-c", str(CTX), "--port", str(PORT),
+        proc = subprocess.Popen([str(exe), "-m", str(gguf), "-ngl", "99", "-c", str(CTX), "--port", str(port),
                                  "--host", "127.0.0.1", "-np", "1"], stdout=subprocess.DEVNULL, stderr=err,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _kill_with_us(proc)
     atexit.register(proc.terminate)
     deadline = time.monotonic() + START_TIMEOUT_S
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            return f"The local model server stopped while loading (see {log})."
-        if _alive(session):
-            return None
+            return None, f"The local model server stopped while loading (see {log})."
+        if _alive(session, port):
+            _server = (proc, port)
+            return f"http://127.0.0.1:{port}/v1", None
         time.sleep(0.5)
     proc.terminate()
-    return "The local model server took too long to start (not enough GPU memory?)."
+    return None, "The local model server took too long to start (not enough GPU memory?)."
+
+
+def local_backend():
+    """(ChatBackend for our own local server, None) or (None, error)."""
+    from dataclasses import replace  # noqa: PLC0415
+
+    from .backends import LOCAL, ChatBackend  # noqa: PLC0415
+    base, err = ensure_local_llm()
+    return (ChatBackend(replace(LOCAL, base_url=base)), None) if base else (None, err)

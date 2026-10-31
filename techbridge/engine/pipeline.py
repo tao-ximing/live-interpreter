@@ -79,6 +79,7 @@ class Engine:
         self._history: list[tuple[str, str]] = []
         self._tokens = {"prompt": 0, "output": 0}      # this call's model usage (PLAN §8)
         self._lock = threading.Lock()
+        self._start_lock = threading.Lock()
         self.running = False
         # The explain worker lives as long as the engine (typed input works without audio);
         # only the audio lanes are per start()/stop() session.
@@ -117,9 +118,12 @@ class Engine:
     # -- lifecycle --------------------------------------------------------------------
 
     def start(self) -> None:
-        """Open devices, load ASR, start workers. Raises on a fatal setup error."""
-        if self.running:
-            return
+        """Open devices, load ASR, start workers. Raises on a fatal setup error. Idempotent."""
+        with self._start_lock:
+            if not self.running:
+                self._start()
+
+    def _start(self) -> None:
         sess = _Session()
         self._session = sess
         with self._lock:
@@ -240,14 +244,19 @@ class Engine:
                 except queue.Empty:
                     break
             ids = [seg for seg, _ in batch]
-            text = " ".join(t for _, t in batch)
-            t0 = time.monotonic()
-            out = self.explainer.explain(text, self.history())
-            self._remember(CANDIDATE, out.corrected)
-            with self._lock:
-                self._tokens["prompt"] += int(out.usage.get("prompt_tokens", 0) or 0)
-                self._tokens["output"] += int(out.usage.get("completion_tokens", 0) or 0)
-                tokens = dict(self._tokens)
-            event = {"type": "explained", "ids": ids, **asdict(out), "queue_s": round(time.monotonic() - t0, 2),
-                     "session_tokens": tokens}
-            self._emit(None, event)    # still valid after a stop: it explains what was said
+            try:
+                self._explain_batch(ids, " ".join(t for _, t in batch))
+            except Exception as e:  # noqa: BLE001 - one bad turn must not stop all later explanations
+                self._emit(None, {"type": "error", "text": f"Could not explain that turn: {e}"})
+
+    def _explain_batch(self, ids: list[int], text: str) -> None:
+        t0 = time.monotonic()
+        out = self.explainer.explain(text, self.history())
+        self._remember(CANDIDATE, out.corrected)
+        with self._lock:
+            self._tokens["prompt"] += int(out.usage.get("prompt_tokens", 0) or 0)
+            self._tokens["output"] += int(out.usage.get("completion_tokens", 0) or 0)
+            tokens = dict(self._tokens)
+        event = {"type": "explained", "ids": ids, **asdict(out), "queue_s": round(time.monotonic() - t0, 2),
+                 "session_tokens": tokens}
+        self._emit(None, event)    # still valid after a stop: it explains what was said

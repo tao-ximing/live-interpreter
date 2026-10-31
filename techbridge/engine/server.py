@@ -25,6 +25,7 @@ import json
 import os
 import secrets
 import sys
+import threading
 import time
 from dataclasses import asdict
 from urllib.parse import parse_qs, urlparse
@@ -34,16 +35,18 @@ from websockets.asyncio.server import ServerConnection, serve
 
 from .. import downloads
 from ..asr_models import finals_model, frozen
-from ..backends import BACKENDS, DEFAULT_API, LOCAL, ChatBackend
+from ..backends import BACKENDS, DEFAULT_API, ChatBackend
 from ..explainer import Explainer
 from ..gpu import local_plan, nvidia_gpu
 from ..kb import ConceptKB, app_cards_path
-from ..local_llm import ensure_local_llm, find_gguf, find_server
+from ..local_llm import find_gguf, find_server, local_backend
 from ..reverse import translate
 from ..settings import Settings, clear_api_key, get_api_key, load_settings, save_settings, set_api_key, settings_dir
-from .pipeline import CANDIDATE, Engine, EngineConfig
+from .pipeline import CANDIDATE, RECRUITER, Engine, EngineConfig
 
 SETTABLE = {"backend", "loopback_device", "mic_device", "enable_mic", "save_transcript", "job_description"}
+MAX_TEXT = 4000        # one typed utterance
+JD_MAX = 20000         # stored job description (the prompt uses the first 1500 chars)
 
 
 class App:
@@ -58,6 +61,8 @@ class App:
         self._engine_factory = engine_factory or self._make_engine
         self.engine: Engine | None = None
         self._downloading: set[str] = set()
+        self._engine_lock = threading.Lock()
+        self._start_lock = asyncio.Lock()
 
     # -- model / engine wiring ---------------------------------------------------------
 
@@ -71,8 +76,7 @@ class App:
         if self.settings.backend == "local":
             if self.plan == "none":
                 return None, "No suitable NVIDIA GPU: use the online version."
-            err = ensure_local_llm()
-            return (None, err) if err else (ChatBackend(LOCAL), None)
+            return local_backend()
         key = get_api_key()
         if not key:
             return None, "No Gemini API key yet: add one in Settings."
@@ -94,15 +98,22 @@ class App:
         return Engine(cfg, explainer, self.emit_threadsafe)
 
     def engine_(self) -> Engine:
-        if self.engine is None:
-            self.engine = self._engine_factory()
-        return self.engine
+        """The engine, built on first use. Blocking (the local model can take a minute to load):
+        call it through `await self.engine_async()` from the event loop."""
+        with self._engine_lock:
+            if self.engine is None:
+                self.engine = self._engine_factory()
+            return self.engine
+
+    async def engine_async(self) -> Engine:
+        return await asyncio.to_thread(self.engine_)
 
     def reset_engine(self) -> None:
-        """Settings that change the model or devices take effect on a fresh engine."""
-        if self.engine is not None:
-            self.engine.close()
-            self.engine = None
+        """Settings that change the model or devices take effect on a fresh engine. Blocking."""
+        with self._engine_lock:
+            engine, self.engine = self.engine, None
+        if engine is not None:
+            engine.close()
 
     # -- events ------------------------------------------------------------------------
 
@@ -159,7 +170,10 @@ class App:
         if cmd == "start":
             if not self.speech_ready():
                 return {"type": "error", "text": "Download the speech recognition model first (Settings)."}
-            await asyncio.to_thread(self.engine_().start)
+            async with self._start_lock:          # a double click must not open two sessions
+                engine = await self.engine_async()
+                if not engine.running:
+                    await asyncio.to_thread(engine.start)
             return self.state()
         if cmd == "download":
             group = str(msg.get("group", ""))
@@ -177,47 +191,72 @@ class App:
             text = str(msg.get("text", "")).strip()
             if not text:
                 return {"type": "error", "text": "Nothing to explain."}
-            self.engine_().submit_text(text, msg.get("speaker", CANDIDATE))
+            speaker = msg.get("speaker", CANDIDATE)
+            if speaker not in (CANDIDATE, RECRUITER):
+                return {"type": "error", "text": "speaker must be CANDIDATE or RECRUITER"}
+            (await self.engine_async()).submit_text(text[:MAX_TEXT], speaker)
             return None
         if cmd == "reverse_text":
-            text = str(msg.get("text", "")).strip()
-            backend = self.engine_().explainer.backend
-            if not text or backend is None:
+            text = str(msg.get("text", "")).strip()[:MAX_TEXT]
+            engine = await self.engine_async()
+            if not text or engine.explainer.backend is None:
                 return {"type": "error", "text": "Nothing to translate." if not text else "No model backend yet."}
-            out = await asyncio.to_thread(translate, backend, self.kb, text, self.engine_().history())
+            out = await asyncio.to_thread(translate, engine.explainer.backend, self.kb, text, engine.history())
             return {"type": "reversed", **asdict(out)}
         if cmd == "summary":
-            return await asyncio.to_thread(self.engine_().summary)
+            engine = await self.engine_async()
+            return await asyncio.to_thread(engine.summary)
         if cmd == "list_devices":
             return await asyncio.to_thread(list_devices)
         if cmd == "set_settings":
-            changes = {k: v for k, v in msg.items() if k in SETTABLE}
-            if changes.get("backend") not in (None, "gemini", "local"):
-                return {"type": "error", "text": "backend must be 'gemini' or 'local'"}
+            changes, err = coerce_settings(msg)
+            if err:
+                return {"type": "error", "text": err}
             self.settings = self.settings.with_(**changes)
             save_settings(self.settings)
             if self.engine is not None and not self.engine.running:
-                self.reset_engine()
+                await asyncio.to_thread(self.reset_engine)
             return self.state()
-        if cmd == "set_api_key":
-            key = str(msg.get("key", "")).strip()
-            if len(key) < 20:
-                return {"type": "error", "text": "That does not look like an API key."}
-            await asyncio.to_thread(set_api_key, key)
-            self.reset_engine()
-            return self.state()
-        if cmd == "clear_api_key":
-            await asyncio.to_thread(clear_api_key)
-            self.reset_engine()
+        if cmd in ("set_api_key", "clear_api_key"):
+            if self.engine is not None and self.engine.running:
+                return {"type": "error", "text": "Stop listening before changing the API key."}
+            if cmd == "set_api_key":
+                key = str(msg.get("key", "")).strip()
+                if len(key) < 20:
+                    return {"type": "error", "text": "That does not look like an API key."}
+                await asyncio.to_thread(set_api_key, key)
+            else:
+                await asyncio.to_thread(clear_api_key)
+            await asyncio.to_thread(self.reset_engine)
             return self.state()
         if cmd == "feedback":
             record_feedback(msg)
             return None
         if cmd == "shutdown":
-            self.reset_engine()
+            await asyncio.to_thread(self.reset_engine)
             asyncio.get_running_loop().call_later(0.1, sys.exit, 0)
             return None
         return {"type": "error", "text": f"unknown command {cmd!r}"}
+
+
+def coerce_settings(msg: dict) -> tuple[dict, str | None]:
+    """Typed, bounded settings from a UI message; (changes, error)."""
+    changes: dict = {}
+    for key in SETTABLE & msg.keys():
+        value = msg[key]
+        if key == "backend":
+            if value not in ("gemini", "local"):
+                return {}, "backend must be 'gemini' or 'local'"
+        elif key in ("loopback_device", "mic_device"):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                return {}, f"{key} must be a device number or null"
+        elif key in ("enable_mic", "save_transcript"):
+            if not isinstance(value, bool):
+                return {}, f"{key} must be true or false"
+        elif key == "job_description":
+            value = str(value)[:JD_MAX]
+        changes[key] = value
+    return changes, None
 
 
 def list_devices() -> dict:

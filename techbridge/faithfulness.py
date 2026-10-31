@@ -90,6 +90,12 @@ def names_in(text: str) -> list[str]:
     return names
 
 
+def mentions(text_l: str, term: str) -> bool:
+    """Whole-word, case-insensitive containment: "go" is not in "going", "C" is not in "CDC"."""
+    t = term.strip().lower()
+    return bool(t) and re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)", text_l) is not None
+
+
 def check(plain: str, said: list[str], card_names: Sequence[str] = ()) -> Verdict:
     """Is everything specific in `plain` backed by `said` (raw + corrected) or a shown card?"""
     source = " ".join(said)
@@ -99,7 +105,7 @@ def check(plain: str, said: list[str], card_names: Sequence[str] = ()) -> Verdic
     missing_numbers = sorted(str(n).removesuffix(".0") for n in numbers - numbers_in(source))
     # "DevOps-related" is backed by "DevOps-y": hyphenated names are checked on their stem
     missing_names = sorted({n for n in names_in(plain)
-                            if not any(k in source_l or k in allowed_names
+                            if not any(mentions(source_l, k) or mentions(allowed_names, k)
                                        for k in {n.lower(), re.split(r"[-/]", n.lower())[0]} if k)})
     return Verdict(ok=not missing_numbers and not missing_names,
                    unsupported_numbers=tuple(missing_numbers), unsupported_names=tuple(missing_names))

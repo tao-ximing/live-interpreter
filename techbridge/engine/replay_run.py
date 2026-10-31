@@ -21,11 +21,10 @@ from pathlib import Path
 
 import psutil
 
-from ..backends import BACKENDS, ChatBackend
+from ..backends import BACKENDS
+from ..cli import make_backend
 from ..explainer import Explainer
 from ..kb import ConceptKB
-from ..local_llm import ensure_local_llm
-from ..settings import get_api_key
 from .pipeline import Engine, EngineConfig
 from .replay import FileCapture
 
@@ -88,12 +87,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--speed", type=float, default=1.0)
     args = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
-    cfg = BACKENDS[args.backend]
-    if args.backend == "local":
-        err = ensure_local_llm()
-        if err:
-            raise SystemExit(err)
-    backend = ChatBackend(cfg, get_api_key() if cfg.base_url.startswith("https") else None)
+    backend = make_backend(args.backend)
     finals_at: dict[int, float] = {}
     latency: dict[str, list[float]] = {"cards": [], "explained": []}
 

@@ -32,6 +32,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from ..backends import BACKENDS, GEMINI_FLASH, BackendError, ChatBackend
+from ..cli import make_backend
 from ..explainer import Explained, Explainer, parse_json
 from ..kb import ConceptKB
 from ..settings import get_api_key
@@ -105,13 +106,12 @@ def judge(judge_backend: ChatBackend, row: dict, out: Explained) -> dict:
 
 def run(args: argparse.Namespace) -> Path:
     kb = ConceptKB.load()
-    cfg = BACKENDS[args.backend]
     key = get_api_key()
     local = threading.local()
 
     def explainer() -> Explainer:
         if not hasattr(local, "ex"):
-            local.ex = Explainer(kb, ChatBackend(cfg, key if cfg.base_url.startswith("https") else None))
+            local.ex = Explainer(kb, make_backend(args.backend))
             local.judge = ChatBackend(GEMINI_FLASH, key) if args.judge else None
         return local.ex
 
