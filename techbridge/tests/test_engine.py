@@ -258,6 +258,32 @@ def test_state_carries_a_masked_key_never_the_key(kb, tmp_path, monkeypatch):
     assert secret not in json.dumps(s)
 
 
+def test_set_local_model_validates_saves_and_reports_the_model(kb, tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    from techbridge import local_llm
+    monkeypatch.setattr(local_llm, "MIN_GGUF_BYTES", 16)
+    monkeypatch.setattr(local_llm, "_registry_ollama_tag", lambda: None)
+    mine = tmp_path / "Better-9B.gguf"
+    mine.write_bytes(b"GGUF" + b"\0" * 60)
+
+    async def scenario():
+        app = App(asyncio.get_running_loop(), kb=kb, engine_factory=lambda: None)
+        bad = await app.handle({"cmd": "set_local_model", "path": str(tmp_path / "x.zip")})
+        ok = await app.handle({"cmd": "set_local_model", "path": f'"{mine}"'})
+        reloaded = App(asyncio.get_running_loop(), kb=kb, engine_factory=lambda: None).state()
+        back = await app.handle({"cmd": "set_local_model", "path": ""})
+        return bad, ok, reloaded, back
+
+    try:
+        bad, ok, reloaded, back = asyncio.run(scenario())
+    finally:
+        local_llm.use_gguf(None)
+    assert bad["type"] == "error" and ".gguf" in bad["text"]
+    assert ok["local_model"]["name"] == "Better-9B" and ok["local_model"]["custom"]
+    assert reloaded["local_model"]["file"] == str(mine)             # remembered across restarts
+    assert back["local_model"] is None and back["settings"]["local_gguf"] == ""
+
+
 def test_import_models_command_reports_and_refreshes_state(kb, tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     from techbridge import downloads

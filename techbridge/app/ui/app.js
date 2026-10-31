@@ -76,10 +76,11 @@ function applyState(s) {
   renderModels(s);
   // settings sheet
   document.querySelectorAll('input[name="backend"]').forEach((r) => { r.checked = r.value === s.backend; });
-  $("localRadio").disabled = !s.local_available;
+  $("localRadio").disabled = s.local_plan === "none";      // pickable before install: Settings then offers the download
   $("localNote").textContent = s.local_available
     ? `— runs on ${s.gpu ? s.gpu.name : "this PC"}; nothing leaves this PC`
-    : (s.local_plan === "none" ? "— needs an NVIDIA graphics card with free memory" : "— the local model is not installed yet");
+    : (s.local_plan === "none" ? "— needs an NVIDIA graphics card with free memory"
+      : `— runs on ${s.gpu ? s.gpu.name : "this PC"}; download the model first`);
   renderKey(s);
   $("keyBox").hidden = s.backend !== "gemini";
   $("micOn").checked = s.settings.enable_mic;
@@ -88,7 +89,10 @@ function applyState(s) {
 }
 
 function readyText(s) {
-  return `Ready · ${s.backend === "local" ? "on this PC" : "online"}`;
+  if (!s.speech_ready) return "Setup needed";
+  if (s.backend === "local" && !s.local_available) return "Local model not installed";
+  if (s.backend === "gemini" && !s.has_key) return "Needs an API key";
+  return `Ready · ${s.backend === "local" ? "local" : "online"}`;
 }
 
 function setupProblem(s) {
@@ -100,7 +104,7 @@ function setupProblem(s) {
   // The engine looks in the environment first (GEMINI_API_KEY / GOOGLE_API_KEY); ask only when none is found.
   if (s.backend === "gemini" && !s.has_key) return { kind: "key", text: "Add your Gemini API key to get explanations." };
   if (s.backend === "local" && !s.local_available) {
-    return { kind: "text", text: "The on-this-PC version is not set up here. Download or import it in Settings, or switch to Online." };
+    return { kind: "text", text: "The local version is not set up here. Download it in Settings, or switch to Online." };
   }
   return null;
 }
@@ -114,22 +118,48 @@ function showSetup(problem) {
 }
 
 function renderModels(s) {
-  let anyMissing = false;
-  document.querySelectorAll("#modelsBox .model").forEach((row) => {
+  document.querySelectorAll("#modelsBox .model[data-group]").forEach((row) => {
     const group = row.dataset.group;
     const info = s.downloads[group];
     const busy = s.downloading.includes(group);
-    row.hidden = !(group === "speech" || s.local_plan !== "none");
-    if (!row.hidden && !info.installed) anyMissing = true;
-    row.querySelector(".state").textContent = info.installed ? "— installed"
+    const ready = group === "local" ? s.local_available : info.installed;
+    row.hidden = group === "local" && (s.backend !== "local" || s.local_plan === "none");   // each version shows only what it needs
+    row.querySelector(".state").textContent = ready ? "— ready"
       : busy ? "— working…" : `— not installed (${gb(info.bytes)})`;
-    row.querySelectorAll("button").forEach((b) => { b.disabled = busy; b.hidden = info.installed; });
+    row.querySelector(".using").textContent = ready ? `Using: ${usingText(group, s, info)}` : "";
+    row.querySelector(".get").hidden = ready;
+    row.querySelectorAll(".get button").forEach((b) => { b.disabled = busy; });
     row.querySelector(".dl").textContent = busy ? "Working…" : "Download";
     row.querySelector(".dl").onclick = () => send("download", { group });
     row.querySelector(".imp-folder").onclick = () => pickAndImport(group, true);
     row.querySelector(".imp-zip").onclick = () => pickAndImport(group, false);
   });
-  $("importRow").hidden = !anyMissing;
+  const custom = !!(s.local_model && s.local_model.custom);
+  $("swapModel").hidden = !(s.local_available || custom);
+  $("defaultModel").hidden = !custom;
+}
+
+function usingText(group, s, info) {
+  if (group === "local" && s.local_model) {
+    const m = s.local_model;
+    return m.custom ? `${m.name} (your file, ${gb(m.bytes)})` : m.name;
+  }
+  return info.model || info.label;
+}
+
+// Swap the local LLM for another GGUF file (only .gguf is accepted, checked again by the engine).
+async function pickModelFile() {
+  const dialog = tauri && tauri.dialog;
+  let path = null;
+  try {
+    path = dialog
+      ? await dialog.open({ directory: false, title: "Choose a model file (.gguf)", filters: [{ name: "GGUF model", extensions: ["gguf"] }] })
+      : window.prompt("Path of the .gguf model file");
+  } catch (err) {
+    toast(`Could not open the file picker: ${err}`);
+    return;
+  }
+  if (typeof path === "string" && path.trim()) send("set_local_model", { path: path.trim() });
 }
 
 const SOURCE_LABEL = {
@@ -142,17 +172,19 @@ let keyEntryOpen = false;
 function renderKey(s) {
   const st = $("keyState");
   st.replaceChildren();
+  $("keyStatus").textContent = s.has_key ? "— ready" : "— needed";
   if (s.has_key) {
     st.append(`${SOURCE_LABEL[s.key_source] || "Key found"} · `);
     const code = document.createElement("code");
     code.textContent = s.key_hint;                     // dots + last four; the key itself never reaches the UI
     st.append(code);
   } else {
-    st.textContent = "No key found in Windows and none saved here yet.";
+    st.textContent = "No key found in Windows. Paste yours below.";
   }
   $("changeKey").hidden = !s.has_key || keyEntryOpen;
   $("clearKey").hidden = s.key_source !== "saved";
   $("keyEntry").hidden = s.has_key && !keyEntryOpen;
+  $("keyBox").querySelector("details").hidden = s.has_key && !keyEntryOpen;
 }
 
 function saveKey(input) {
@@ -166,11 +198,9 @@ function saveKey(input) {
 // Folder / zip picker: Tauri's dialog plugin in the app; in a plain browser, the path box.
 async function pickAndImport(group, folder) {
   const dialog = tauri && tauri.dialog;
-  if (!dialog) {
-    if (!$("settings").open) $("settings").showModal();
-    $("importGroup").value = group;
-    $("importPath").focus();
-    toast("Paste the folder or zip path, then press Import.");
+  if (!dialog) {                                   // plain browser (development): no native picker
+    const path = window.prompt(folder ? "Path of the folder with the model files" : "Path of the model zip");
+    if (path && path.trim()) startImport(group, path.trim());
     return;
   }
   try {
@@ -431,12 +461,8 @@ function wire() {
   $("clearKey").onclick = () => send("clear_api_key");
   $("setupDownload").onclick = () => send("download", { group: "speech" });
   $("setupImport").onclick = () => pickAndImport("speech", true);
-  $("importGo").onclick = () => {
-    const path = $("importPath").value.trim();
-    if (!path) { toast("Paste the path of a folder or zip first."); return; }
-    startImport($("importGroup").value, path);
-    $("importPath").value = "";
-  };
+  $("changeModel").onclick = pickModelFile;
+  $("defaultModel").onclick = () => send("set_local_model", { path: "" });
   $("loopbackSel").onchange = () => send("set_settings", { loopback_device: deviceValue($("loopbackSel")) });
   $("micSel").onchange = () => send("set_settings", { mic_device: deviceValue($("micSel")) });
   $("micOn").onchange = () => send("set_settings", { enable_mic: $("micOn").checked });

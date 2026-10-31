@@ -73,7 +73,8 @@ def group_size(group: str) -> int:
 
 
 def status(root: Path | None = None) -> dict[str, dict]:
-    return {g: {"label": spec["label"], "installed": installed(g, root), "bytes": group_size(g)}
+    return {g: {"label": spec["label"], "model": spec.get("model", ""), "installed": installed(g, root),
+                "bytes": group_size(g)}
             for g, spec in groups().items()}
 
 

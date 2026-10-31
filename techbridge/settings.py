@@ -34,6 +34,7 @@ class Settings:
     enable_mic: bool = True
     save_transcript: bool = False       # off by default (PLAN §9)
     job_description: str = ""
+    local_gguf: str = ""                # a .gguf the user picked for the local version; "" = the default
 
     def with_(self, **changes) -> "Settings":
         return replace(self, **changes)

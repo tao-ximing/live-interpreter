@@ -10,10 +10,12 @@ Client -> engine (JSON, "cmd"):
   get_state | start | stop | submit_text {text, speaker?} | reverse_text {text} | summary | list_devices
   download {group} | import_models {group, path}   (path: a folder, a zip or one file on this PC)
   set_settings {backend?, loopback_device?, mic_device?, enable_mic?, save_transcript?, job_description?}
+  set_local_model {path}   (a .gguf file; "" = back to the default model)
   set_api_key {key} | clear_api_key | feedback {target, vote, note?} | shutdown
 Engine -> client: every engine event (engine/pipeline.py) plus
   state {running, backend, has_key, key_source (saved|GEMINI_API_KEY|GOOGLE_API_KEY|null), key_hint (dots +
-         last 4; the key itself never reaches the UI), local_available, gpu, asr_model, settings}
+         last 4; the key itself never reaches the UI), local_available, local_model {name, file, bytes,
+         custom} | null, gpu, asr_model, settings}
   devices {loopback: [[i, name]], input: [[i, name]]} | error {text}
   download {group, state: running|done|error, done, total, file, text}
   imported {group, imported: [path], missing: [path], rejected: [path], error}
@@ -42,7 +44,7 @@ from ..backends import BACKENDS, DEFAULT_API, ChatBackend
 from ..explainer import Explainer
 from ..gpu import local_plan, nvidia_gpu
 from ..kb import ConceptKB, app_cards_path
-from ..local_llm import find_gguf, find_server, local_backend
+from ..local_llm import find_gguf, find_server, local_backend, model_info, use_gguf
 from ..reverse import translate
 from ..settings import (
     Settings,
@@ -68,6 +70,8 @@ class App:
         self.loop = loop
         self.kb = kb or ConceptKB.load(app_cards_path())
         self.settings: Settings = load_settings()
+        if use_gguf(self.settings.local_gguf):     # the picked file is gone or broken: use the default
+            use_gguf(None)
         self.clients: set[ServerConnection] = set()
         self.gpu = nvidia_gpu()
         self.plan = local_plan(self.gpu)
@@ -182,6 +186,7 @@ class App:
                 "backend": self.settings.backend, "has_key": found is not None,
                 "key_source": found[0] if found else None, "key_hint": key_hint(found[1]) if found else "",
                 "local_available": self.plan != "none" and find_gguf() is not None and find_server() is not None,
+                "local_model": model_info(),
                 "speech_ready": self.speech_ready(), "downloads": downloads.status(),
                 "downloading": sorted(self._downloading),
                 "local_plan": self.plan, "gpu": asdict(self.gpu) if self.gpu else None,
@@ -268,6 +273,17 @@ class App:
                 await asyncio.to_thread(set_api_key, key)
             else:
                 await asyncio.to_thread(clear_api_key)
+            await asyncio.to_thread(self.reset_engine)
+            return self.state()
+        if cmd == "set_local_model":
+            if self.engine is not None and self.engine.running:
+                return {"type": "error", "text": "Stop listening before changing the model."}
+            path = str(msg.get("path", "")).strip().strip('"')
+            err = use_gguf(path or None)
+            if err:
+                return {"type": "error", "text": err}
+            self.settings = self.settings.with_(local_gguf=path)
+            save_settings(self.settings)
             await asyncio.to_thread(self.reset_engine)
             return self.state()
         if cmd == "feedback":

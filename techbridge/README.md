@@ -57,6 +57,9 @@ offers the downloads in `data/downloads.json` into `%LOCALAPPDATA%\TechBridge\mo
 Instead of downloading, "I have the files…" / Settings → Models imports a folder or zip the user already has
 (e.g. the workspace `models/asr`): files are matched by name + size, checked by SHA-256, and hard-linked into the
 store when on the same drive (no extra disk), else copied.
+Once installed, Settings → Models shows the model in use. "Change model…" swaps the local LLM for any `.gguf`
+file (checked for the GGUF header; remembered as `local_gguf` in settings.json, untested models are labelled
+"your file"); "Use the default" goes back to Qwen3-4B. Speech recognition is fixed to the shipped sherpa-onnx models.
 The installer is unsigned for the pilot: Windows SmartScreen shows "More info → Run anyway".
 
 ## Data

@@ -1,8 +1,9 @@
 """Local LLM: Qwen3-4B-Instruct GGUF on llama-server (OpenAI-compatible).
 
 Neither the weight nor the server binary is a hard-coded path. Resolution order:
-  GGUF    1. $TECHBRIDGE_LLM_GGUF   2. app store models\\llm\\<GGUF_NAME> (first-run download, group
-          "local")   3. dev machines: the blob Ollama already holds for the workspace registry key
+  GGUF    1. $TECHBRIDGE_LLM_GGUF   2. a .gguf the user picked in Settings (`use_gguf`)
+          3. app store models\\llm\\<GGUF_NAME> (first-run download, group "local")
+          4. dev machines: the blob Ollama already holds for the workspace registry key
   server  1. app store models\\llama.cpp\\llama-server.exe (same download group)
           2. dev machines: interpreter.bootstrap.find_llama_server (shared llama.cpp build)
 
@@ -28,10 +29,13 @@ from .downloads import store_dir
 
 CTX = 8192
 GGUF_NAME = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+DEFAULT_NAME = "Qwen3-4B-Instruct-2507 (Q4_K_M)"
+MIN_GGUF_BYTES = 50 * 1024 * 1024        # anything smaller is not a usable chat model
 REGISTRY_KEY = "qwen3-4b-instruct"
 START_TIMEOUT_S = 120
 
-_server: tuple[subprocess.Popen, int] | None = None     # (process, port) started by this engine
+_server: tuple[subprocess.Popen, int, Path] | None = None   # (process, port, gguf) started by this engine
+_custom: Path | None = None                              # a .gguf the user picked instead of the default
 _job = None                                              # Windows job handle, kept open for our lifetime
 
 
@@ -68,15 +72,61 @@ def _registry_ollama_tag() -> str | None:
         return None
 
 
+def check_gguf(path: Path) -> str | None:
+    """Why `path` cannot be a local model, or None. Only GGUF files (llama.cpp's format) are accepted."""
+    if path.suffix.lower() != ".gguf":
+        return "Choose a .gguf file (the model format llama.cpp runs)."
+    try:
+        with path.open("rb") as f:
+            magic = f.read(4)
+        size = path.stat().st_size
+    except OSError:
+        return f"{path.name}: cannot read the file."
+    if magic != b"GGUF":
+        return f"{path.name} is not a GGUF model file."
+    if size < MIN_GGUF_BYTES:
+        return f"{path.name} is too small to be a chat model."
+    return None
+
+
+def use_gguf(path: str | None) -> str | None:
+    """Pick the local model: a .gguf path, or None/"" for the default. Returns an error or None."""
+    global _custom
+    if not path:
+        _custom = None
+        return None
+    p = Path(path).expanduser()
+    err = check_gguf(p)
+    if err is None:
+        _custom = p
+    return err
+
+
 def find_gguf() -> Path | None:
     env = os.environ.get("TECHBRIDGE_LLM_GGUF")
     if env and Path(env).exists():
         return Path(env)
+    if _custom is not None and _custom.exists():
+        return _custom
     packaged = store_dir() / "llm" / GGUF_NAME
     if packaged.exists():
         return packaged
     tag = _registry_ollama_tag()
     return _ollama_blob(tag) if tag else None
+
+
+def model_info() -> dict | None:
+    """What the local version would run: {name, file, bytes, custom}, or None when there is no model."""
+    gguf = find_gguf()
+    if gguf is None:
+        return None
+    custom = gguf == _custom or str(gguf) == os.environ.get("TECHBRIDGE_LLM_GGUF")
+    try:
+        size = gguf.stat().st_size
+    except OSError:
+        return None
+    name = gguf.stem if custom else DEFAULT_NAME
+    return {"name": name, "file": str(gguf), "bytes": size, "custom": custom}
 
 
 def find_server() -> Path | None:
@@ -140,14 +190,15 @@ def ensure_local_llm() -> tuple[str | None, str | None]:
     """Start (or reuse our own) llama-server. Returns (base_url, None) when ready, else (None, error)."""
     global _server
     session = requests.Session()
-    if _server is not None:
-        proc, port = _server
-        if proc.poll() is None and _alive(session, port):
-            return f"http://127.0.0.1:{port}/v1", None
-        _server = None
     gguf, exe = find_gguf(), find_server()
+    if _server is not None:
+        proc, port, served = _server
+        if served == gguf and proc.poll() is None and _alive(session, port):
+            return f"http://127.0.0.1:{port}/v1", None
+        proc.terminate()                           # dead, or the user picked another model
+        _server = None
     if gguf is None or exe is None:
-        return None, "The on-this-PC model is not installed yet: download it from Settings."
+        return None, "The local model is not installed yet: download it in Settings."
     port = _free_port()
     log = store_dir().parent / "llama-server.log"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -162,7 +213,7 @@ def ensure_local_llm() -> tuple[str | None, str | None]:
         if proc.poll() is not None:
             return None, f"The local model server stopped while loading (see {log})."
         if _alive(session, port):
-            _server = (proc, port)
+            _server = (proc, port, gguf)
             return f"http://127.0.0.1:{port}/v1", None
         time.sleep(0.5)
     proc.terminate()

@@ -59,36 +59,37 @@
     <fieldset>
       <legend>Version</legend>
       <label class="choice"><input type="radio" name="backend" value="gemini"> Online <span class="muted">— Google Gemini, needs an API key; only text leaves this PC</span></label>
-      <label class="choice"><input type="radio" name="backend" value="local" id="localRadio"> On this PC <span class="muted" id="localNote">— needs an NVIDIA graphics card; nothing leaves this PC</span></label>
+      <label class="choice"><input type="radio" name="backend" value="local" id="localRadio"> Local <span class="muted" id="localNote">— needs an NVIDIA graphics card; nothing leaves this PC</span></label>
     </fieldset>
     <fieldset id="modelsBox">
       <legend>Models</legend>
       <div class="model" data-group="speech">
         <div><b>Speech recognition</b> <span class="muted state"></span></div>
-        <div class="row"><button type="button" class="dl"></button><button type="button" class="imp-folder">Import folder…</button><button type="button" class="imp-zip">Import zip…</button></div>
+        <div class="using"></div>
+        <div class="row get"><button type="button" class="dl"></button><button type="button" class="imp-folder" title="A folder that already holds the model files">Import folder…</button><button type="button" class="imp-zip">Import zip…</button></div>
         <span class="muted progress"></span>
+      </div>
+      <div class="model" id="keyBox">
+        <div><b>Gemini API key</b> <span class="muted" id="keyStatus"></span></div>
+        <div class="using" id="keyState"></div>
+        <div class="row"><button type="button" id="changeKey" hidden>Use a different key</button><button type="button" id="clearKey" hidden>Remove saved key</button></div>
+        <div class="row" id="keyEntry"><input id="keyInput" type="password" placeholder="Paste your key" autocomplete="off" spellcheck="false" aria-label="Gemini API key"><button type="button" id="saveKey">Save</button></div>
+        <details><summary>How do I get a key?</summary>
+          <ol>
+            <li>Open <b>aistudio.google.com</b> and sign in with a Google account.</li>
+            <li>Choose <b>Get API key → Create API key</b>.</li>
+            <li>Turn on billing for the key's project (Google's new-customer credit covers a trial). Without billing the free tier applies: Google may use the text to improve its products, and limits are low.</li>
+            <li>Paste the key here. It is stored in Windows Credential Manager, not in a file. If you already set <b>GEMINI_API_KEY</b> (or <b>GOOGLE_API_KEY</b>) in Windows, TechBridge uses it and does not ask.</li>
+          </ol>
+        </details>
       </div>
       <div class="model" data-group="local">
-        <div><b>On-this-PC language model</b> <span class="muted state"></span></div>
-        <div class="row"><button type="button" class="dl"></button><button type="button" class="imp-folder">Import folder…</button><button type="button" class="imp-zip">Import zip…</button></div>
+        <div><b>Local LLM</b> <span class="muted state"></span></div>
+        <div class="using"></div>
+        <div class="row get"><button type="button" class="dl"></button><button type="button" class="imp-folder" title="A folder that already holds the model files">Import folder…</button><button type="button" class="imp-zip">Import zip…</button></div>
+        <div class="row" id="swapModel" hidden><button type="button" id="changeModel" title="Use another model in GGUF format (.gguf)">Change model…</button><button type="button" id="defaultModel" hidden>Use the default</button></div>
         <span class="muted progress"></span>
       </div>
-      <div class="row" id="importRow"><input id="importPath" placeholder="…or paste the path of a folder or zip" autocomplete="off" spellcheck="false" aria-label="Model folder or zip path"><select id="importGroup" aria-label="Which model"><option value="speech">Speech</option><option value="local">On-this-PC</option></select><button type="button" id="importGo">Import</button></div>
-      <p class="muted">Importing checks every file and links it into TechBridge's model folder, so a copy on the same drive takes no extra space.</p>
-    </fieldset>
-    <fieldset id="keyBox">
-      <legend>Gemini API key</legend>
-      <p id="keyState"></p>
-      <div class="row"><button type="button" id="changeKey" hidden>Use a different key</button><button type="button" id="clearKey" hidden>Remove saved key</button></div>
-      <div class="row" id="keyEntry"><input id="keyInput" type="password" placeholder="Paste your key" autocomplete="off" spellcheck="false" aria-label="Gemini API key"><button type="button" id="saveKey">Save</button></div>
-      <details><summary>How do I get a key?</summary>
-        <ol>
-          <li>Open <b>aistudio.google.com</b> and sign in with a Google account.</li>
-          <li>Choose <b>Get API key → Create API key</b>.</li>
-          <li>Turn on billing for the key's project (Google's new-customer credit covers a trial). Without billing the free tier applies: Google may use the text to improve its products, and limits are low.</li>
-          <li>Paste the key here. It is stored in Windows Credential Manager, not in a file. If you already set <b>GEMINI_API_KEY</b> (or <b>GOOGLE_API_KEY</b>) in Windows, TechBridge uses it and does not ask.</li>
-        </ol>
-      </details>
     </fieldset>
     <fieldset>
       <legend>Audio</legend>
