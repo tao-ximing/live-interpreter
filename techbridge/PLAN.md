@@ -275,3 +275,15 @@ API 实测用量：每句约 720 个输入 token、140 个输出 token（`gemini
 **新风险（最大）**：CPU 语音识别在这台 16 线程台式机上吃掉约 5.5 核；4 核笔记本很可能跟不上实时。对策候选：去掉 nemo-80ms 预览（只留 Parakeet 定稿）、降低 Parakeet 重解码频率、或 GPU 机器上改用 GPU 识别。需要在一台普通笔记本上实测。
 
 **质量观察**：改写对原话非常忠实，但很多时候基本是原话加「The candidate says」，术语原样保留（"made the Kafka consumers idempotent"），通俗化主要靠卡片。是否需要更「白话」的改写，要等 HR 实际用过再定。
+
+### 13.2 白话改写与首场实测修正（2026-11-01）
+
+10/31 晚用户与 ChatGPT 语音做了一场模拟面试（本地版；导出在仓库外 `exports/techbridge-test-2026-10-31/`）。据此改了：
+
+- **改写不再复述原话**：prompt 要求先把「谁做的」写对，再把术语换成说明「是什么」的日常词（不许加原理、代价、例子，不展开缩写）。用那场的 15 段候选人发言测：逐字照抄（4 词连续片段占比）Gemini 36% → 2%、本地 52% → 1%；没解释就照搬的术语 28 / 21 个 → 0 / 4 个。
+- **忠实度检查补漏**：改写里多出原话没说的计价周期（"per month"）算违规；"Australia" 可由 "Australian" 支持；"a / a single / a couple" 支持 one / two；"one seventy" 读作 170。解释调用上限 500 → 1000 token（本地长句曾被截断成坏 JSON）。
+- **185 句评测**（之前 → 现在）：Gemini judge 98% → 95%、改写保留 100% → 97%、库外词 100% → 79%（多为 proof of concept 这类已在白话里解释的普通短语）、signal 92% → 86%；本地 judge 89% → 91%、保留 100% → 98%、库外词 83% → 81%、signal 69% → 66%。中间一版把 "I built" 写成 "their team built"（本地 judge 跌到 79%），已靠「先写对是谁做的」修回。报告：`eval/reports/2026-11-01-gemini-v10-plain.md`、`2026-11-01-local-v6-plain.md`。
+- **管线**：ASR 在句中切开的定稿最多等 1.2 s 拼上后半句再解释；"You too." 这类不足 4 词且无术语的客套话不解释（但被切开句子的后半段照常解释）。
+- **对话记录**：每段解释下面记下术语、signal、建议追问；被忠实度检查拦下时写明原因，不再出现 `plain: None`。
+- **VC++ 运行库**：llama.cpp 发布包不带 `VCRUNTIME140.dll`，干净的 Windows 可能没有；启动 llama-server 时把引擎自带的运行库目录放进它的 PATH。未在干净机器上实测。
+- **卸载**：NSIS 卸载程序只删它装的文件，`models/`、`settings.json`、`transcripts/` 会留下（勾选「删除应用数据」删的是 `app.techbridge.desktop` 目录，不是这里）。

@@ -33,7 +33,7 @@ class FakeBackend:
     def __init__(self, reply=None, error=None):
         self.reply, self.error, self.messages = reply, error, None
 
-    def complete(self, messages, on_delta=None, json_mode=True):
+    def complete(self, messages, on_delta=None, json_mode=True, max_tokens=None):
         self.messages = messages
         if self.error:
             raise self.error
@@ -144,6 +144,18 @@ def test_unsupported_names_are_flagged_card_names_allowed():
     assert check("The candidate says they used Vector Search.", ["we used pgvector"], ["Vector search"]).ok
     assert check("The candidate says they built it. It ran daily.", ["I built it, it ran daily"]).ok
     assert check("The candidate did DevOps-related work.", ["I did DevOps-y things"]).ok
+    assert check("They can work in Australia without sponsorship.", ["unrestricted Australian work rights"]).ok
+    assert not check("They used Java.", ["I wrote JavaScript"]).ok                 # too short to match a family
+    assert not check("They moved to Austin.", ["we moved to Australia"]).ok
+
+
+def test_an_added_rate_or_unit_of_time_is_flagged():
+    said = ["I'm targeting a base salary in the A one fifty to one seventy range plus super"]
+    assert check("They want a base salary of 150 to 170 plus super.", said).ok
+    v = check("They want 150 to 170 per month plus super.", said)
+    assert not v.ok and v.unsupported_numbers == ("per month",)
+    assert check("They earn 90k a year.", ["I make ninety k annually, 90k"]).ok
+    assert check("They are open to one area of work.", ["I'm not fixed on a single domain"]).ok
 
 
 def test_malformed_model_reply_degrades_to_cards_instead_of_raising(kb):

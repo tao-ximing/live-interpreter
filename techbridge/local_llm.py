@@ -186,6 +186,23 @@ def _alive(session: requests.Session, port: int) -> bool:
         return False
 
 
+def _vc_runtime_dir() -> Path | None:
+    """A folder holding the MSVC runtime (VCRUNTIME140.dll, MSVCP140.dll) that we ship ourselves.
+
+    llama.cpp's release zips do not include it, and a clean Windows may not have the VC++
+    redistributable: the packaged engine's own folder (PyInstaller's _internal) has both DLLs."""
+    base = Path(getattr(sys, "_MEIPASS", "") or sys.base_prefix)
+    return base if (base / "vcruntime140.dll").exists() else None
+
+
+def _server_env() -> dict[str, str]:
+    env = dict(os.environ)
+    runtime = _vc_runtime_dir()
+    if runtime is not None:                     # searched after llama-server's own folder
+        env["PATH"] = f"{runtime}{os.pathsep}{env.get('PATH', '')}"
+    return env
+
+
 def ensure_local_llm() -> tuple[str | None, str | None]:
     """Start (or reuse our own) llama-server. Returns (base_url, None) when ready, else (None, error)."""
     global _server
@@ -205,7 +222,7 @@ def ensure_local_llm() -> tuple[str | None, str | None]:
     with log.open("w", encoding="utf-8") as err:
         proc = subprocess.Popen([str(exe), "-m", str(gguf), "-ngl", "99", "-c", str(CTX), "--port", str(port),
                                  "--host", "127.0.0.1", "-np", "1"], stdout=subprocess.DEVNULL, stderr=err,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                env=_server_env(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _kill_with_us(proc)
     atexit.register(proc.terminate)
     deadline = time.monotonic() + START_TIMEOUT_S

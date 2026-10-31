@@ -129,6 +129,36 @@ def test_short_finals_are_not_explained_but_kept_as_context(kb):
     assert eng.history() == [(CANDIDATE, "yeah")]
 
 
+def test_small_talk_is_not_explained_unless_it_names_a_term(kb):
+    script = {1: AsrEvent("You too.", True), 2: AsrEvent("Thanks, bye now.", True), 3: AsrEvent("We used RAG.", True)}
+    backend = SlowBackend()
+    run_engine(kb, script, range(5), backend, wait=0.6)
+    assert backend.calls == ["We used RAG."]
+
+
+def test_a_final_cut_mid_sentence_waits_for_its_ending(kb):
+    script = {1: AsrEvent("I led the engineering effort on", True), 4: AsrEvent("retrieval and evaluation.", True)}
+    backend = SlowBackend()
+    events, _, _ = run_engine(kb, script, range(6), backend, wait=0.9)
+    assert backend.calls == ["I led the engineering effort on retrieval and evaluation."]
+    assert [e["ids"] for e in events if e["type"] == "explained"] == [[1, 2]]
+
+
+def test_transcript_records_terms_signal_and_question(kb, tmp_path):
+    path = tmp_path / "t.txt"
+    eng = Engine(EngineConfig(transcript_path=path), Explainer(kb, SlowBackend()), lambda e: None)
+    eng.submit_text("I built a RAG bot for support")
+    time.sleep(0.5)
+    eng.close()
+    text = path.read_text(encoding="utf-8")
+    assert "plain: The candidate says something." in text and "terms: RAG = looks things up" in text
+    assert "signal: vague" in text and "ask: What did you do?" in text and "None" not in text
+
+    from techbridge.engine.pipeline import transcript_lines
+    held = transcript_lines({"plain": None, "faithfulness": {"ok": False}})
+    assert held == ["    plain: (held back: the rewrite added something the candidate did not say)"]
+
+
 def test_typed_input_works_without_audio_and_recruiter_lines_are_context(kb):
     events = []
     eng = Engine(EngineConfig(), Explainer(kb, SlowBackend()), events.append)

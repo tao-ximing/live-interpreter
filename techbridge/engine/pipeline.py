@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import itertools
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -39,6 +40,27 @@ HISTORY_KEEP = 40
 STOP_JOIN_S = 3.0
 
 Emit = Callable[[dict], None]
+SENTENCE_END = re.compile(r"[.?!][\"')\]]*\s*$")
+
+
+def transcript_lines(event: dict) -> list[str]:
+    """An explained turn as indented transcript lines: plain version, terms, signal, question."""
+    plain = event.get("plain")
+    if plain:
+        lines = [f"    plain: {plain}"]
+    elif event.get("faithfulness") and not event["faithfulness"].get("ok", True):
+        lines = ["    plain: (held back: the rewrite added something the candidate did not say)"]
+    else:
+        lines = ["    plain: (none for this turn)"]
+    terms = [f"{c['concept']} = {c['definition']}" for c in event.get("cards") or []]
+    terms += [f"{t} = {d} (AI explanation)" for t, d in event.get("new_terms") or []]
+    if terms:
+        lines.append("    terms: " + " | ".join(terms))
+    if event.get("signal"):
+        lines.append(f"    signal: {event['signal']}")
+    if event.get("follow_up"):
+        lines.append(f"    ask: {event['follow_up']}")
+    return lines
 
 
 @dataclass(frozen=True)
@@ -49,6 +71,8 @@ class EngineConfig:
     loopback_device: int | None = None
     mic_device: int | None = None
     min_chars: int = 6                    # shorter finals ("yeah", "ok") are not explained
+    min_words: int = 4                    # nor small talk ("You too.") unless it names a technical term
+    join_wait_s: float = 1.2              # an ASR final cut mid-sentence waits this long for its ending
     audio_queue_s: float = 3.0
     max_pending: int = 8                  # candidate finals waiting for the model
     transcript_path: Path | None = None   # None = do not save (default, PLAN §8)
@@ -75,7 +99,8 @@ class Engine:
         self._threads: list[threading.Thread] = []
         self._captures: list = []
         self._ids = itertools.count(1)
-        self._pending: queue.Queue[tuple[int, str]] = queue.Queue(maxsize=cfg.max_pending)
+        self._pending: queue.Queue[tuple[int, str, bool]] = queue.Queue(maxsize=cfg.max_pending)
+        self._open_sentence = False             # last candidate final ended mid-sentence
         self._history: list[tuple[str, str]] = []
         self._tokens = {"prompt": 0, "output": 0}      # this call's model usage (PLAN §8)
         self._lock = threading.Lock()
@@ -102,9 +127,9 @@ class Engine:
         path = self.cfg.transcript_path
         if path and event["type"] in ("final", "explained"):
             with path.open("a", encoding="utf-8") as f:
-                line = (f"[{event['speaker']}] {event['text']}" if event["type"] == "final"
-                        else f"    plain: {event.get('plain')}")
-                f.write(line + "\n")
+                lines = ([f"[{event['speaker']}] {event['text']}"] if event["type"] == "final"
+                         else transcript_lines(event))
+                f.write("".join(line + "\n" for line in lines))
 
     def _remember(self, speaker: str, text: str) -> None:
         with self._lock:
@@ -168,7 +193,7 @@ class Engine:
     def submit_text(self, text: str, speaker: str = CANDIDATE) -> int:
         """Typed input: treated like a finished utterance from `speaker` (works without audio)."""
         seg = next(self._ids)
-        self._final(None, speaker, seg, text.strip())
+        self._final(None, speaker, seg, text.strip(), typed=True)
         return seg
 
     def summary(self) -> dict:
@@ -180,16 +205,18 @@ class Engine:
 
     # -- workers ----------------------------------------------------------------------
 
-    def _final(self, sess: _Session | None, speaker: str, seg: int, text: str) -> None:
+    def _final(self, sess: _Session | None, speaker: str, seg: int, text: str, typed: bool = False) -> None:
         self._emit(sess, {"type": "final", "speaker": speaker, "id": seg, "text": text})
         if speaker == RECRUITER:
             self._remember(RECRUITER, text)
             return
         cards = [asdict(c) for c in self.explainer.cards_only(text)]
         self._emit(sess, {"type": "cards", "id": seg, "cards": cards})
-        if len(text) >= self.cfg.min_chars:
+        continues = self._open_sentence          # the end of a sentence the ASR cut: never small talk
+        self._open_sentence = not typed and not SENTENCE_END.search(text)
+        if len(text) >= self.cfg.min_chars and (len(text.split()) >= self.cfg.min_words or cards or continues):
             behind = {"type": "status", "text": "Explanations falling behind; skipped the oldest."}
-            put_newest(self._pending, (seg, text), lambda: self._emit(sess, behind))
+            put_newest(self._pending, (seg, text, typed), lambda: self._emit(sess, behind))
         else:
             self._remember(CANDIDATE, text)
 
@@ -243,11 +270,25 @@ class Engine:
                     batch.append(self._pending.get_nowait())
                 except queue.Empty:
                     break
-            ids = [seg for seg, _ in batch]
+            self._await_sentence_end(batch)
+            ids = [seg for seg, _, _ in batch]
             try:
-                self._explain_batch(ids, " ".join(t for _, t in batch))
+                self._explain_batch(ids, " ".join(t for _, t, _ in batch))
             except Exception as e:  # noqa: BLE001 - one bad turn must not stop all later explanations
                 self._emit(None, {"type": "error", "text": f"Could not explain that turn: {e}"})
+
+    def _await_sentence_end(self, batch: list[tuple[int, str, bool]]) -> None:
+        """The ASR sometimes cuts a final mid-sentence ("...I led the engineering effort on").
+        Explaining that fragment alone gives odd text, so wait briefly for the rest."""
+        deadline = time.monotonic() + self.cfg.join_wait_s
+        while not batch[-1][2] and not SENTENCE_END.search(batch[-1][1]):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            try:
+                batch.append(self._pending.get(timeout=left))
+            except queue.Empty:
+                return
 
     def _explain_batch(self, ids: list[int], text: str) -> None:
         t0 = time.monotonic()
