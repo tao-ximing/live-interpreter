@@ -1,0 +1,177 @@
+"""Engine and WebSocket server on fakes: no audio device, no ASR model, no network."""
+import asyncio
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+import websockets  # noqa: E402
+
+from interpreter.asr import AsrEvent  # noqa: E402
+from interpreter.audio_capture import AudioChunk  # noqa: E402
+from techbridge.backends import ChatResult  # noqa: E402
+from techbridge.engine.pipeline import CANDIDATE, RECRUITER, Engine, EngineConfig  # noqa: E402
+from techbridge.engine.server import App, serve_app  # noqa: E402
+from techbridge.explainer import Explainer  # noqa: E402
+from techbridge.kb import ConceptKB  # noqa: E402
+
+
+@pytest.fixture
+def kb(tmp_path):
+    card = {"id": "rag", "concept": "RAG", "kind": "term", "aliases": ["RAG"], "related": [], "weak_aliases": [],
+            "context": [], "veto": [], "mishearings": {}, "plain_definition": "looks things up", "analogy": "a"}
+    p = tmp_path / "c.jsonl"
+    p.write_text(json.dumps(card), encoding="utf-8")
+    return ConceptKB.load(p)
+
+
+class FakeCapture:
+    chunk_s, sample_rate, device_name = 0.1, 16000, "fake speakers"
+
+    def __init__(self, seqs):
+        self._seqs = list(seqs)
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def read(self, timeout=0.2):
+        if not self._seqs:
+            time.sleep(0.01)
+            return None
+        return AudioChunk(self._seqs.pop(0), time.monotonic(), np.zeros(1600, dtype=np.float32))
+
+
+class FakeAsr:
+    """Emits the scripted (chunk number -> event) finals; records resets."""
+
+    def __init__(self, script):
+        self.script, self.n, self.resets = dict(script), 0, 0
+
+    def accept(self, chunk, rate):
+        self.n += 1
+        ev = self.script.get(self.n)
+        return [ev] if ev else []
+
+    def reset(self):
+        self.resets += 1
+
+
+class SlowBackend:
+    def __init__(self, delay=0.0):
+        self.delay, self.calls = delay, []
+
+    def complete(self, messages, on_delta=None, json_mode=True, max_tokens=None):
+        user = messages[1]["content"]
+        utterance = user.split("<<<\n")[-1].split("\n>>>")[0] if "<<<" in user else ""
+        self.calls.append(utterance)
+        time.sleep(self.delay)
+        return ChatResult(text=json.dumps({"corrected": utterance, "plain": "The candidate says something.",
+                                           "new_terms": [], "relevant_cards": [], "signal": "vague",
+                                           "follow_up": "What did you do?", "summary": "**Experience described**"}),
+                          ttft_s=0.01, total_s=self.delay, usage={})
+
+
+def run_engine(kb, script, seqs, backend, enable_mic=False, wait=1.0):
+    events, lock = [], threading.Lock()
+
+    def emit(e):
+        with lock:
+            events.append(e)
+
+    asr = FakeAsr(script)
+    eng = Engine(EngineConfig(preview_model=None, enable_mic=enable_mic), Explainer(kb, backend), emit,
+                 capture_factory=lambda: FakeCapture(seqs), mic_factory=lambda: FakeCapture([]),
+                 asr_factory=lambda name: asr)
+    eng.start()
+    time.sleep(wait)
+    eng.close()
+    return events, asr, eng
+
+
+def test_final_gives_instant_cards_then_an_explanation(kb):
+    events, _, _ = run_engine(kb, {2: AsrEvent("I built a RAG bot for support", True)}, range(5), SlowBackend())
+    kinds = [e["type"] for e in events if e["type"] in ("final", "cards", "explained")]
+    assert kinds == ["final", "cards", "explained"]
+    cards = next(e for e in events if e["type"] == "cards")
+    assert [c["id"] for c in cards["cards"]] == ["rag"]
+    explained = next(e for e in events if e["type"] == "explained")
+    assert explained["ids"] == [cards["id"]] and explained["signal"] == "vague"
+
+
+def test_finals_that_pile_up_are_explained_together(kb):
+    script = {1: AsrEvent("first part about the RAG bot", True), 2: AsrEvent("second part about the data", True),
+              3: AsrEvent("third part about the pipeline", True)}
+    backend = SlowBackend(delay=0.3)
+    events, _, _ = run_engine(kb, script, range(6), backend, wait=1.5)
+    explained = [e for e in events if e["type"] == "explained"]
+    assert sum(len(e["ids"]) for e in explained) == 3 and len(explained) < 3   # coalesced
+    assert any("second part" in c and "third part" in c for c in backend.calls)
+
+
+def test_capture_gap_resets_the_asr(kb):
+    _, asr, _ = run_engine(kb, {}, [0, 1, 5, 6], SlowBackend(), wait=0.3)
+    assert asr.resets == 1
+
+
+def test_short_finals_are_not_explained_but_kept_as_context(kb):
+    events, _, eng = run_engine(kb, {1: AsrEvent("yeah", True)}, range(3), SlowBackend(), wait=0.4)
+    assert not [e for e in events if e["type"] == "explained"]
+    assert eng.history() == [(CANDIDATE, "yeah")]
+
+
+def test_typed_input_works_without_audio_and_recruiter_lines_are_context(kb):
+    events = []
+    eng = Engine(EngineConfig(), Explainer(kb, SlowBackend()), events.append)
+    eng.submit_text("Tell me about the bot", speaker=RECRUITER)
+    eng.submit_text("I built a RAG bot for support")
+    time.sleep(0.5)
+    eng.close()
+    assert [e["type"] for e in events] == ["final", "final", "cards", "explained"]
+    assert eng.history()[0] == (RECRUITER, "Tell me about the bot")
+    assert eng.summary()["type"] == "summary"
+
+
+# -- server -------------------------------------------------------------------------------
+
+def test_server_requires_the_token_and_relays_events(kb, tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        app = App(loop, kb=kb, engine_factory=lambda: Engine(EngineConfig(), Explainer(kb, SlowBackend()),
+                                                             app.emit_threadsafe))
+        ready: list[str] = []
+        task = asyncio.create_task(serve_app(app, "secret-token", 0, ready=ready.append))
+        while not ready:
+            await asyncio.sleep(0.01)
+        port = json.loads(ready[0].split(" ", 1)[1])["port"]
+        with pytest.raises(websockets.ConnectionClosed):
+            async with websockets.connect(f"ws://127.0.0.1:{port}/?token=wrong") as ws:
+                await ws.recv()
+        async with websockets.connect(f"ws://127.0.0.1:{port}/?token=secret-token") as ws:
+            assert json.loads(await ws.recv())["type"] == "state"
+            await ws.send(json.dumps({"cmd": "submit_text", "text": "I built a RAG bot for support"}))
+            seen = []
+            while "explained" not in seen:
+                seen.append(json.loads(await asyncio.wait_for(ws.recv(), 5))["type"])
+            await ws.send(json.dumps({"cmd": "set_settings", "backend": "bogus"}))
+            assert json.loads(await ws.recv())["type"] == "error"
+            await ws.send(json.dumps({"cmd": "feedback", "target": "card:rag", "vote": 1}))
+            await ws.send(json.dumps({"cmd": "get_state"}))
+            assert json.loads(await ws.recv())["type"] == "state"
+        app.reset_engine()
+        task.cancel()
+        return seen
+
+    seen = asyncio.run(scenario())
+    assert seen == ["final", "cards", "explained"]
+    assert (tmp_path / "TechBridge" / "feedback.jsonl").exists()

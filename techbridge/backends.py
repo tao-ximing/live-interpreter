@@ -68,9 +68,9 @@ class ChatBackend:
             self._session.headers["Authorization"] = f"Bearer {api_key}"
 
     def complete(self, messages: list[dict], on_delta: Callable[[str], None] | None = None,
-                 json_mode: bool = True) -> ChatResult:
+                 json_mode: bool = True, max_tokens: int | None = None) -> ChatResult:
         body = {"model": self.cfg.model, "messages": messages, "stream": True,
-                "temperature": self.cfg.temperature, "max_tokens": self.cfg.max_tokens,
+                "temperature": self.cfg.temperature, "max_tokens": max_tokens or self.cfg.max_tokens,
                 "stream_options": {"include_usage": True}, **self.cfg.extra}
         if json_mode:
             body["response_format"] = {"type": "json_object"}

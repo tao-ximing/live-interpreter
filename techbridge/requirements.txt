@@ -1,0 +1,7 @@
+# TechBridge extras on top of the repo's requirements.txt (sherpa-onnx, PyAudioWPatch, numpy, requests).
+websockets>=16.0     # engine <-> UI channel
+keyring>=25.0        # Gemini key in the Windows Credential Manager
+psutil>=7.0          # resource measurement (P2)
+# build / data tools only (not needed at runtime):
+#   pyyaml, openpyxl   data/build_kb.py
+#   pyinstaller        packaging/build_engine.ps1

@@ -163,6 +163,33 @@ class Explainer:
                          ttft_s=ttft, total_s=total, usage=usage)
 
 
+SUMMARY_PROMPT = """You write the post-call notes a recruiter sends to a hiring manager after a technical screening call.
+You get the transcript (CANDIDATE and RECRUITER turns) and optionally the job description.
+Write in plain English for a non-technical reader. Report only what the candidate said, attributed ("The candidate says..."); keep who did it (they / their team / others), every number as said, hedges and claimed causes. Add no facts, numbers, names or results, and do not judge, score or recommend: the hiring manager decides.
+Return one JSON object: {"summary": a markdown string with three short sections: "**Experience described**" (bullets, one per piece of work), "**Technologies mentioned**" (one line, each with a few plain words on what it is), "**Not covered / worth asking**" (bullets: gaps in what was said, phrased as questions)}."""
+
+
+def summarize(backend: ChatBackend, turns: Sequence[tuple[str, str]], job_description: str = "") -> tuple[str | None, str | None]:
+    """Post-call summary of the session. Returns (markdown, error). The summary is withheld
+    (None) when it contains a number the transcript does not."""
+    if not any(who == "CANDIDATE" for who, _ in turns):
+        return None, "Nothing from the candidate yet."
+    transcript = "\n".join(f"[{who}] {text}" for who, text in turns)
+    user = (f"JOB DESCRIPTION:\n{job_description[:JD_CHARS]}\n\n" if job_description else "") + "TRANSCRIPT:\n" + transcript
+    try:
+        result = backend.complete([{"role": "system", "content": SUMMARY_PROMPT}, {"role": "user", "content": user}],
+                                  max_tokens=1200)
+        summary = str(parse_json(result.text).get("summary") or "").strip()
+    except (BackendError, ValueError) as e:
+        return None, str(e)
+    if not summary:
+        return None, "The model returned an empty summary."
+    verdict = check(summary, [transcript])
+    if verdict.unsupported_numbers:
+        return None, f"Summary withheld: it contains numbers not in the transcript ({', '.join(verdict.unsupported_numbers)})."
+    return summary, None
+
+
 def deleted_share(raw: str, corrected: str) -> float:
     """Share of the raw text's letters/digits that the correction removed (not replaced)."""
     a = re.sub(r"[\W_]+", "", raw.lower())

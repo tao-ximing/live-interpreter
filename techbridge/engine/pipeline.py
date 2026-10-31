@@ -1,0 +1,246 @@
+"""Real-time TechBridge engine: system audio (candidate) + mic (recruiter, context only) ->
+ASR -> explainer, delivered as JSON-ready event dicts.
+
+Built from the outer project's blocks (capture, AGC, ASR engines, SeqTracker, put_newest) with
+the same real-time policies: drop-oldest queues, ASR reset across a capture gap, and a
+session token so a worker stuck in a model call from a stopped session cannot emit into the
+next one. The explain worker coalesces: when the model is slower than the candidate talks,
+the finals that piled up are explained together as one turn instead of queueing behind.
+
+Events (all have "type"):
+  status   {text}                                  engine state, shown in the status bar
+  partial  {speaker, text}                         live caption, replaced as it grows
+  final    {speaker, id, text}                     a finished utterance
+  cards    {id, cards}                             layer-1 cards for a candidate final, instant
+  explained{ids, raw, corrected, plain, cards, new_terms, signal, follow_up, ...}
+  summary  {markdown} / error {text}
+"""
+from __future__ import annotations
+
+import itertools
+import queue
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from interpreter.asr import create_asr
+from interpreter.audio_capture import AutoGain, LoopbackCapture, MicCapture
+from interpreter.config import EN_ASR_MODELS
+from interpreter.pipeline import SeqTracker, put_newest
+
+from ..explainer import Explainer, summarize
+
+CANDIDATE, RECRUITER = "CANDIDATE", "RECRUITER"
+HISTORY_KEEP = 40
+STOP_JOIN_S = 3.0
+
+Emit = Callable[[dict], None]
+
+
+@dataclass(frozen=True)
+class EngineConfig:
+    asr_model: str = "confucius"          # finals engine, interpreter.config.EN_ASR_MODELS key
+    preview_model: str | None = "nemo-80ms"   # fast partials for the live caption; None = off
+    enable_mic: bool = True
+    loopback_device: int | None = None
+    mic_device: int | None = None
+    min_chars: int = 6                    # shorter finals ("yeah", "ok") are not explained
+    audio_queue_s: float = 3.0
+    max_pending: int = 8                  # candidate finals waiting for the model
+    transcript_path: Path | None = None   # None = do not save (default, PLAN §8)
+
+
+class _Session:
+    def __init__(self) -> None:
+        self.stop = threading.Event()
+
+
+class Engine:
+    def __init__(self, cfg: EngineConfig, explainer: Explainer, emit: Emit,
+                 capture_factory: Callable[[], Any] | None = None,
+                 mic_factory: Callable[[], Any] | None = None,
+                 asr_factory: Callable[[str], Any] | None = None):
+        self.cfg = cfg
+        self.explainer = explainer
+        self._emit_raw = emit
+        self._capture_factory = capture_factory or (lambda: LoopbackCapture(cfg.loopback_device,
+                                                                            queue_s=cfg.audio_queue_s))
+        self._mic_factory = mic_factory or (lambda: MicCapture(cfg.mic_device, queue_s=cfg.audio_queue_s))
+        self._asr_factory = asr_factory or (lambda name: create_asr(EN_ASR_MODELS[name]))
+        self._session: _Session | None = None
+        self._threads: list[threading.Thread] = []
+        self._captures: list = []
+        self._ids = itertools.count(1)
+        self._pending: queue.Queue[tuple[int, str]] = queue.Queue(maxsize=cfg.max_pending)
+        self._history: list[tuple[str, str]] = []
+        self._lock = threading.Lock()
+        self.running = False
+        # The explain worker lives as long as the engine (typed input works without audio);
+        # only the audio lanes are per start()/stop() session.
+        self._alive = threading.Event()
+        self._alive.set()
+        self._worker = threading.Thread(target=self._explain_worker, daemon=True)
+        self._worker.start()
+
+    def close(self) -> None:
+        self.stop()
+        self._alive.clear()
+        self._worker.join(timeout=STOP_JOIN_S)
+
+    # -- plumbing ---------------------------------------------------------------------
+
+    def _emit(self, sess: _Session | None, event: dict) -> None:
+        if sess is not None and (sess is not self._session or sess.stop.is_set()):
+            return            # a worker of a stopped session: drop
+        self._emit_raw(event)
+        path = self.cfg.transcript_path
+        if path and event["type"] in ("final", "explained"):
+            with path.open("a", encoding="utf-8") as f:
+                line = (f"[{event['speaker']}] {event['text']}" if event["type"] == "final"
+                        else f"    plain: {event.get('plain')}")
+                f.write(line + "\n")
+
+    def _remember(self, speaker: str, text: str) -> None:
+        with self._lock:
+            self._history.append((speaker, text))
+            del self._history[:-HISTORY_KEEP]
+
+    def history(self) -> list[tuple[str, str]]:
+        with self._lock:
+            return list(self._history)
+
+    # -- lifecycle --------------------------------------------------------------------
+
+    def start(self) -> None:
+        """Open devices, load ASR, start workers. Raises on a fatal setup error."""
+        if self.running:
+            return
+        sess = _Session()
+        self._session = sess
+        self._emit(None, {"type": "status", "text": "Loading speech recognition..."})
+        capture = self._capture_factory()
+        finals_asr = self._asr_factory(self.cfg.asr_model)
+        preview = self._asr_factory(self.cfg.preview_model) if self.cfg.preview_model else None
+        self._captures = [capture]
+        loops = [lambda: self._candidate_loop(sess, capture, finals_asr, preview)]
+        if self.cfg.enable_mic:
+            try:
+                mic = self._mic_factory()
+                mic_asr = self._asr_factory(self.cfg.asr_model)
+                self._captures.append(mic)
+                loops.append(lambda: self._mic_loop(sess, mic, mic_asr))
+            except Exception as e:  # noqa: BLE001 - mic is optional context
+                self._emit(None, {"type": "status", "text": f"Microphone unavailable, listening to the call only: {e}"})
+        self._threads = [threading.Thread(target=fn, daemon=True) for fn in loops]
+        for c in self._captures:
+            c.start()
+        for t in self._threads:
+            t.start()
+        self.running = True
+        self._emit(None, {"type": "status", "text": f"Listening — {capture.device_name}"})
+
+    def stop(self) -> None:
+        if not self.running:
+            return
+        if self._session is not None:
+            self._session.stop.set()
+        for c in self._captures:
+            try:
+                c.stop()
+            except Exception:  # noqa: BLE001 - device already gone
+                pass
+        for t in self._threads:
+            t.join(timeout=STOP_JOIN_S)
+        self._threads, self._captures, self.running = [], [], False
+        self._emit(None, {"type": "status", "text": "Stopped"})
+
+    def submit_text(self, text: str, speaker: str = CANDIDATE) -> int:
+        """Typed input: treated like a finished utterance from `speaker` (works without audio)."""
+        seg = next(self._ids)
+        self._final(None, speaker, seg, text.strip())
+        return seg
+
+    def summary(self) -> dict:
+        backend = self.explainer.backend
+        if backend is None:
+            return {"type": "error", "text": "No model backend for the summary."}
+        md, err = summarize(backend, self.history(), self.explainer.job_description)
+        return {"type": "summary", "markdown": md} if md else {"type": "error", "text": err}
+
+    # -- workers ----------------------------------------------------------------------
+
+    def _final(self, sess: _Session | None, speaker: str, seg: int, text: str) -> None:
+        self._emit(sess, {"type": "final", "speaker": speaker, "id": seg, "text": text})
+        if speaker == RECRUITER:
+            self._remember(RECRUITER, text)
+            return
+        cards = [asdict(c) for c in self.explainer.cards_only(text)]
+        self._emit(sess, {"type": "cards", "id": seg, "cards": cards})
+        if len(text) >= self.cfg.min_chars:
+            behind = {"type": "status", "text": "Explanations falling behind; skipped the oldest."}
+            put_newest(self._pending, (seg, text), lambda: self._emit(sess, behind))
+        else:
+            self._remember(CANDIDATE, text)
+
+    def _asr_lane(self, sess: _Session, capture, asr, preview, speaker: str) -> None:
+        agc = AutoGain()
+        seq = SeqTracker(capture.chunk_s)
+        silence = np.zeros(int(capture.sample_rate * 0.2), dtype=np.float32)   # loopback is silent when idle
+        while not sess.stop.is_set():
+            item = capture.read()
+            if item is None:
+                chunk = silence
+            else:
+                if seq.gap_s(item) > 0:      # audio was dropped: never splice a sentence across the hole
+                    asr.reset()
+                    if preview is not None:
+                        preview.reset()
+                    self._emit(sess, {"type": "partial", "speaker": speaker, "text": ""})
+                chunk = agc.apply(item.samples)
+            if preview is not None:
+                for ev in preview.accept(chunk, capture.sample_rate):
+                    if not ev.is_final:
+                        self._emit(sess, {"type": "partial", "speaker": speaker, "text": ev.text})
+            for ev in asr.accept(chunk, capture.sample_rate):
+                if ev.is_final:
+                    self._emit(sess, {"type": "partial", "speaker": speaker, "text": ""})
+                    self._final(sess, speaker, next(self._ids), ev.text)
+                elif preview is None:
+                    self._emit(sess, {"type": "partial", "speaker": speaker, "text": ev.text})
+
+    def _candidate_loop(self, sess: _Session, capture, asr, preview) -> None:
+        self._guarded(sess, lambda: self._asr_lane(sess, capture, asr, preview, CANDIDATE))
+
+    def _mic_loop(self, sess: _Session, capture, asr) -> None:
+        self._guarded(sess, lambda: self._asr_lane(sess, capture, asr, None, RECRUITER))
+
+    def _guarded(self, sess: _Session, fn: Callable[[], None]) -> None:
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 - surface, don't die silently
+            self._emit(sess, {"type": "error", "text": f"Audio lane stopped: {e}"})
+
+    def _explain_worker(self) -> None:
+        while self._alive.is_set():
+            try:
+                first = self._pending.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            batch = [first]
+            while True:                     # coalesce whatever piled up while the model was busy
+                try:
+                    batch.append(self._pending.get_nowait())
+                except queue.Empty:
+                    break
+            ids = [seg for seg, _ in batch]
+            text = " ".join(t for _, t in batch)
+            t0 = time.monotonic()
+            out = self.explainer.explain(text, self.history())
+            self._remember(CANDIDATE, out.corrected)
+            event = {"type": "explained", "ids": ids, **asdict(out), "queue_s": round(time.monotonic() - t0, 2)}
+            self._emit(None, event)    # still valid after a stop: it explains what was said
