@@ -28,11 +28,10 @@ from typing import Any
 
 import numpy as np
 
-from interpreter.asr import create_asr
 from interpreter.audio_capture import AutoGain, LoopbackCapture, MicCapture
-from interpreter.config import EN_ASR_MODELS
 from interpreter.pipeline import SeqTracker, put_newest
 
+from ..asr_models import make_asr
 from ..explainer import Explainer, summarize
 
 CANDIDATE, RECRUITER = "CANDIDATE", "RECRUITER"
@@ -44,7 +43,7 @@ Emit = Callable[[dict], None]
 
 @dataclass(frozen=True)
 class EngineConfig:
-    asr_model: str = "confucius"          # finals engine, interpreter.config.EN_ASR_MODELS key
+    asr_model: str = "parakeet-semi"      # finals engine, interpreter.config.EN_ASR_MODELS key
     preview_model: str | None = "nemo-80ms"   # fast partials for the live caption; None = off
     enable_mic: bool = True
     loopback_device: int | None = None
@@ -71,13 +70,14 @@ class Engine:
         self._capture_factory = capture_factory or (lambda: LoopbackCapture(cfg.loopback_device,
                                                                             queue_s=cfg.audio_queue_s))
         self._mic_factory = mic_factory or (lambda: MicCapture(cfg.mic_device, queue_s=cfg.audio_queue_s))
-        self._asr_factory = asr_factory or (lambda name: create_asr(EN_ASR_MODELS[name]))
+        self._asr_factory = asr_factory or make_asr
         self._session: _Session | None = None
         self._threads: list[threading.Thread] = []
         self._captures: list = []
         self._ids = itertools.count(1)
         self._pending: queue.Queue[tuple[int, str]] = queue.Queue(maxsize=cfg.max_pending)
         self._history: list[tuple[str, str]] = []
+        self._tokens = {"prompt": 0, "output": 0}      # this call's model usage (PLAN §8)
         self._lock = threading.Lock()
         self.running = False
         # The explain worker lives as long as the engine (typed input works without audio);
@@ -122,6 +122,8 @@ class Engine:
             return
         sess = _Session()
         self._session = sess
+        with self._lock:
+            self._tokens = {"prompt": 0, "output": 0}
         self._emit(None, {"type": "status", "text": "Loading speech recognition..."})
         capture = self._capture_factory()
         finals_asr = self._asr_factory(self.cfg.asr_model)
@@ -242,5 +244,10 @@ class Engine:
             t0 = time.monotonic()
             out = self.explainer.explain(text, self.history())
             self._remember(CANDIDATE, out.corrected)
-            event = {"type": "explained", "ids": ids, **asdict(out), "queue_s": round(time.monotonic() - t0, 2)}
+            with self._lock:
+                self._tokens["prompt"] += int(out.usage.get("prompt_tokens", 0) or 0)
+                self._tokens["output"] += int(out.usage.get("completion_tokens", 0) or 0)
+                tokens = dict(self._tokens)
+            event = {"type": "explained", "ids": ids, **asdict(out), "queue_s": round(time.monotonic() - t0, 2),
+                     "session_tokens": tokens}
             self._emit(None, event)    # still valid after a stop: it explains what was said

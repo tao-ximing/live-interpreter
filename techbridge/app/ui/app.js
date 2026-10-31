@@ -60,6 +60,7 @@ function handle(e) {
     case "summary": return showSummary(e.markdown);
     case "devices": return fillDevices(e);
     case "error": return toast(e.text);
+    case "download": return onDownload(e);
   }
 }
 
@@ -69,9 +70,19 @@ function applyState(s) {
   $("startBtn").disabled = false;
   $("startBtn").textContent = running ? "Stop" : "Start";
   setStatus(running ? "Listening" : readyText(s), running);
-  const notice = setupProblem(s);
-  $("setupNotice").hidden = !notice;
-  $("setupNotice").textContent = notice || "";
+  const problem = setupProblem(s);
+  $("setupNotice").hidden = !problem;
+  $("setupText").textContent = problem ? problem.text : "";
+  $("setupAction").hidden = !(problem && problem.action);
+  if (problem && problem.action) {
+    $("setupAction").textContent = problem.action;
+    $("setupAction").onclick = () => send("download", { group: problem.group });
+  }
+  const local = s.downloads.local;
+  $("localDl").hidden = s.local_plan === "none" || local.installed;
+  $("getLocal").textContent = s.downloading.includes("local") ? "Downloading…" : `Download (${gb(local.bytes)})`;
+  $("getLocal").disabled = s.downloading.includes("local");
+  $("getLocal").onclick = () => send("download", { group: "local" });
   // settings sheet
   document.querySelectorAll('input[name="backend"]').forEach((r) => { r.checked = r.value === s.backend; });
   $("localRadio").disabled = !s.local_available;
@@ -90,9 +101,30 @@ function readyText(s) {
 }
 
 function setupProblem(s) {
-  if (s.backend === "gemini" && !s.has_key) return "Add a Gemini API key in Settings (⚙) to get explanations.";
-  if (s.backend === "local" && !s.local_available) return "The on-this-PC version is not available here. Switch to Online in Settings.";
+  if (!s.speech_ready) {
+    const busy = s.downloading.includes("speech");
+    return { text: busy ? "Downloading speech recognition…" : "One-time setup: download speech recognition to listen to calls.",
+             action: busy ? null : `Download (${gb(s.downloads.speech.bytes)})`, group: "speech" };
+  }
+  if (s.backend === "gemini" && !s.has_key) return { text: "Add a Gemini API key in Settings (⚙) to get explanations." };
+  if (s.backend === "local" && !s.local_available) return { text: "The on-this-PC version is not set up here. Download it in Settings, or switch to Online." };
   return null;
+}
+
+const gb = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
+
+function onDownload(e) {
+  const pct = e.total ? Math.floor((100 * e.done) / e.total) : 0;
+  const text = e.state === "running" ? `Downloading… ${pct}% (${gb(e.done)} of ${gb(e.total)})`
+    : e.state === "done" ? "Download complete." : `Download stopped: ${e.text}`;
+  if (e.group === "speech") {
+    $("setupNotice").hidden = false;
+    $("setupText").textContent = text;
+    $("setupAction").hidden = e.state !== "error";        // offer a retry only after a failure
+  }
+  else $("localProgress").textContent = text;
+  if (e.state === "error") toast(e.text);
+  if (e.state === "done") toast("Download complete.");
 }
 
 function setStatus(text, on) {
@@ -149,6 +181,11 @@ function onExplained(e) {
   if (e.follow_up) ask.querySelector(".q").textContent = e.follow_up;
   renderChips(node, e.cards, e.new_terms);
   explainedHere += 1;
+  if (e.session_tokens && state && state.backend === "gemini") {
+    const k = (e.session_tokens.prompt + e.session_tokens.output) / 1000;
+    $("usage").hidden = false;
+    $("usage").textContent = `This call: ${k.toFixed(1)}k tokens sent to Gemini`;
+  }
 }
 
 function renderChips(node, cards, newTerms) {

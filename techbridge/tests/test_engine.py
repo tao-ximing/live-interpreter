@@ -105,6 +105,7 @@ def test_final_gives_instant_cards_then_an_explanation(kb):
     assert [c["id"] for c in cards["cards"]] == ["rag"]
     explained = next(e for e in events if e["type"] == "explained")
     assert explained["ids"] == [cards["id"]] and explained["signal"] == "vague"
+    assert explained["session_tokens"] == {"prompt": 0, "output": 0}   # fake backend reports no usage
 
 
 def test_finals_that_pile_up_are_explained_together(kb):

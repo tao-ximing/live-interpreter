@@ -1,6 +1,7 @@
 //! The Python engine process (techbridge.engine.server).
 //!
-//! Packaged: `engine.exe` next to the app executable (PyInstaller build, P4).
+//! Packaged: `engine\engine.exe` next to the app executable — the PyInstaller one-folder
+//! build shipped as the "engine" bundle resource (packaging/build.ps1).
 //! Development: the repository's `.venv` Python running `-m techbridge.engine.server`
 //! (repository root from `TECHBRIDGE_REPO`, else three levels above this crate).
 //! The engine prints one `TECHBRIDGE_READY {"port":..,"token":..}` line; that JSON is handed
@@ -35,7 +36,7 @@ fn app_data_dir() -> PathBuf {
 
 fn engine_command() -> Result<Command, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate the app: {e}"))?;
-    let packaged = exe.with_file_name("engine.exe");
+    let packaged = exe.with_file_name("engine").join("engine.exe");
     if packaged.exists() {
         return Ok(Command::new(packaged));
     }

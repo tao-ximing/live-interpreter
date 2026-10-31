@@ -7,12 +7,13 @@ reads to connect to ws://127.0.0.1:N/?token=.... The port is random and the toke
 (or $TECHBRIDGE_TOKEN when the shell passes one), so no other local program can drive the engine.
 
 Client -> engine (JSON, "cmd"):
-  get_state | start | stop | submit_text {text, speaker?} | summary | list_devices
+  get_state | start | stop | submit_text {text, speaker?} | summary | list_devices | download {group}
   set_settings {backend?, loopback_device?, mic_device?, enable_mic?, save_transcript?, job_description?}
   set_api_key {key} | clear_api_key | feedback {target, vote, note?} | shutdown
 Engine -> client: every engine event (engine/pipeline.py) plus
   state {running, backend, has_key, local_available, gpu, asr_model, settings}
   devices {loopback: [[i, name]], input: [[i, name]]} | error {text}
+  download {group, state: running|done|error, done, total, file, text}
 """
 from __future__ import annotations
 
@@ -22,17 +23,20 @@ import json
 import os
 import secrets
 import sys
+import time
 from dataclasses import asdict
 from urllib.parse import parse_qs, urlparse
 
 import websockets
 from websockets.asyncio.server import ServerConnection, serve
 
+from .. import downloads
+from ..asr_models import finals_model, frozen
 from ..backends import BACKENDS, DEFAULT_API, LOCAL, ChatBackend
 from ..explainer import Explainer
 from ..gpu import local_plan, nvidia_gpu
 from ..kb import ConceptKB, app_cards_path
-from ..local_llm import ensure_local_llm, find_gguf
+from ..local_llm import ensure_local_llm, find_gguf, find_server
 from ..settings import Settings, clear_api_key, get_api_key, load_settings, save_settings, set_api_key, settings_dir
 from .pipeline import CANDIDATE, Engine, EngineConfig
 
@@ -50,11 +54,15 @@ class App:
         self.plan = local_plan(self.gpu)
         self._engine_factory = engine_factory or self._make_engine
         self.engine: Engine | None = None
+        self._downloading: set[str] = set()
 
     # -- model / engine wiring ---------------------------------------------------------
 
     def asr_model(self) -> str:
-        return "confucius" if self.plan == "gpu" else "parakeet-semi"
+        return finals_model(self.plan)
+
+    def speech_ready(self) -> bool:
+        return not frozen() or downloads.installed("speech")
 
     def _make_backend(self) -> tuple[ChatBackend | None, str | None]:
         if self.settings.backend == "local":
@@ -110,10 +118,31 @@ class App:
         except websockets.ConnectionClosed:
             pass
 
+    def _download(self, group: str) -> None:
+        last = [0.0]
+
+        def progress(done: int, total: int, name: str) -> None:
+            now = time.monotonic()
+            if now - last[0] >= 0.5 or done >= total:
+                last[0] = now
+                self.emit_threadsafe({"type": "download", "group": group, "done": done, "total": total,
+                                      "file": name, "state": "running"})
+        try:
+            downloads.download(group, progress)
+            event = {"type": "download", "group": group, "state": "done"}
+        except RuntimeError as e:
+            event = {"type": "download", "group": group, "state": "error", "text": str(e)}
+        finally:
+            self._downloading.discard(group)
+        self.emit_threadsafe(event)
+        self.loop.call_soon_threadsafe(lambda: self.broadcast(self.state()))
+
     def state(self) -> dict:
         return {"type": "state", "running": bool(self.engine and self.engine.running),
                 "backend": self.settings.backend, "has_key": get_api_key() is not None,
-                "local_available": self.plan != "none" and find_gguf() is not None,
+                "local_available": self.plan != "none" and find_gguf() is not None and find_server() is not None,
+                "speech_ready": self.speech_ready(), "downloads": downloads.status(),
+                "downloading": sorted(self._downloading),
                 "local_plan": self.plan, "gpu": asdict(self.gpu) if self.gpu else None,
                 "asr_model": self.asr_model(),
                 "settings": {k: v for k, v in asdict(self.settings).items()}}
@@ -125,7 +154,17 @@ class App:
         if cmd == "get_state":
             return self.state()
         if cmd == "start":
+            if not self.speech_ready():
+                return {"type": "error", "text": "Download the speech recognition model first (Settings)."}
             await asyncio.to_thread(self.engine_().start)
+            return self.state()
+        if cmd == "download":
+            group = str(msg.get("group", ""))
+            if group not in downloads.groups():
+                return {"type": "error", "text": f"unknown download {group!r}"}
+            if group not in self._downloading:
+                self._downloading.add(group)
+                asyncio.get_running_loop().run_in_executor(None, self._download, group)
             return self.state()
         if cmd == "stop":
             if self.engine is not None:

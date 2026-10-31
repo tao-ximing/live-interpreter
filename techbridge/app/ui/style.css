@@ -36,6 +36,7 @@ input, select, textarea { font: inherit; color: var(--ink); background: var(--bg
 .notice.warn { background: var(--mid-bg); color: var(--mid); }
 .notice button { margin-left: auto; flex: none; }
 .caption { min-height: 0; margin: 8px 14px 0; color: var(--muted); font-style: italic; font-size: 14px; }
+.usage { margin: 4px 14px 0; font-size: 12px; text-align: right; }
 .caption:not(:empty)::before { content: "Speaking: "; font-style: normal; font-weight: 600; }
 
 main { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }

@@ -1,0 +1,26 @@
+{
+  "_comment": "First-run downloads into %LOCALAPPDATA%\\TechBridge\\models (paths relative to it). sha256 from the Hugging Face LFS pointers / GitHub release digests, 2026-10-31.",
+  "groups": {
+    "speech": {
+      "label": "Speech recognition (needed for listening to calls)",
+      "files": [
+        {"url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/encoder.int8.onnx", "path": "asr/parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx", "size": 652184281, "sha256": "acfc2b4456377e15d04f0243af540b7fe7c992f8d898d751cf134c3a55fd2247"},
+        {"url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/decoder.int8.onnx", "path": "asr/parakeet-tdt-0.6b-v3-int8/decoder.int8.onnx", "size": 11845275, "sha256": "179e50c43d1a9de79c8a24149a2f9bac6eb5981823f2a2ed88d655b24248db4e"},
+        {"url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/joiner.int8.onnx", "path": "asr/parakeet-tdt-0.6b-v3-int8/joiner.int8.onnx", "size": 6355277, "sha256": "3164c13fc2821009440d20fcb5fdc78bff28b4db2f8d0f0b329101719c0948b3"},
+        {"url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/tokens.txt", "path": "asr/parakeet-tdt-0.6b-v3-int8/tokens.txt", "size": 93939},
+        {"url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-80ms/resolve/main/encoder.onnx", "path": "asr/fast-conformer-en-80ms/encoder.onnx", "size": 456772174, "sha256": "672783b1e666cda4ba17c884ef08069e70e33cd2ff3f406cb2f143c8fe92068b"},
+        {"url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-80ms/resolve/main/decoder.onnx", "path": "asr/fast-conformer-en-80ms/decoder.onnx", "size": 15753086, "sha256": "5aab6e8567aa2450df70c7e3e63f017b3130541397beb05aa7c284b007226490"},
+        {"url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-80ms/resolve/main/joiner.onnx", "path": "asr/fast-conformer-en-80ms/joiner.onnx", "size": 5584034, "sha256": "a25199ddaced87069fa8017ec58056e46fbdf8b9869b847116b3ba2273c6f5b4"},
+        {"url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-80ms/resolve/main/tokens.txt", "path": "asr/fast-conformer-en-80ms/tokens.txt", "size": 11896}
+      ]
+    },
+    "local": {
+      "label": "On-this-PC version (NVIDIA GPU): language model and its runtime",
+      "files": [
+        {"url": "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf", "path": "llm/Qwen3-4B-Instruct-2507-Q4_K_M.gguf", "size": 2497281120, "sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"},
+        {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b11193/llama-b11193-bin-win-cuda-12.4-x64.zip", "path": "llama.cpp/llama-b11193-bin-win-cuda-12.4-x64.zip", "size": 262445514, "sha256": "7ccec8500973f49725b4a43b7487cb9e782a8f62beb330c4b4490a2f3be3f28d", "extract": "llama.cpp"},
+        {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b11193/cudart-llama-bin-win-cuda-12.4-x64.zip", "path": "llama.cpp/cudart-llama-bin-win-cuda-12.4-x64.zip", "size": 391443627, "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6", "extract": "llama.cpp"}
+      ]
+    }
+  }
+}
