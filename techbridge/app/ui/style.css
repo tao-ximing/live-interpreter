@@ -101,3 +101,13 @@ details ol { margin: 6px 0 0; padding-left: 20px; font-size: 14px; }
 .turn.reverse .directions li { margin: 4px 0; }
 .turn.reverse .questions ul { margin: 4px 0 0; padding-left: 20px; }
 .turn .ignored { font-size: 13px; background: var(--mid-bg); color: var(--mid); border-radius: 8px; padding: 6px 10px; }
+.notice { flex-wrap: wrap; }
+.notice #setupText { flex: 1 1 200px; }
+.notice .row { margin-left: auto; flex: none; }
+.notice .row button { margin-left: 0; }
+.notice input[type="password"] { width: 200px; }
+#modelsBox .model { display: grid; gap: 6px; padding: 6px 0 10px; }
+#modelsBox .model + .model { border-top: 1px solid rgba(127, 127, 127, .25); padding-top: 10px; }
+#modelsBox .row { flex-wrap: wrap; }
+#importRow input { flex: 1 1 160px; min-width: 0; }
+#keyState code { letter-spacing: 1px; }

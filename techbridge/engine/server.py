@@ -8,13 +8,15 @@ reads to connect to ws://127.0.0.1:N/?token=.... The port is random and the toke
 
 Client -> engine (JSON, "cmd"):
   get_state | start | stop | submit_text {text, speaker?} | reverse_text {text} | summary | list_devices
-  download {group}
+  download {group} | import_models {group, path}   (path: a folder, a zip or one file on this PC)
   set_settings {backend?, loopback_device?, mic_device?, enable_mic?, save_transcript?, job_description?}
   set_api_key {key} | clear_api_key | feedback {target, vote, note?} | shutdown
 Engine -> client: every engine event (engine/pipeline.py) plus
-  state {running, backend, has_key, local_available, gpu, asr_model, settings}
+  state {running, backend, has_key, key_source (saved|GEMINI_API_KEY|GOOGLE_API_KEY|null), key_hint (dots +
+         last 4; the key itself never reaches the UI), local_available, gpu, asr_model, settings}
   devices {loopback: [[i, name]], input: [[i, name]]} | error {text}
   download {group, state: running|done|error, done, total, file, text}
+  imported {group, imported: [path], missing: [path], rejected: [path], error}
   reversed {said, need, directions: [[term, why]], questions, cards, error}
 """
 from __future__ import annotations
@@ -28,6 +30,7 @@ import sys
 import threading
 import time
 from dataclasses import asdict
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import websockets
@@ -41,7 +44,17 @@ from ..gpu import local_plan, nvidia_gpu
 from ..kb import ConceptKB, app_cards_path
 from ..local_llm import find_gguf, find_server, local_backend
 from ..reverse import translate
-from ..settings import Settings, clear_api_key, get_api_key, load_settings, save_settings, set_api_key, settings_dir
+from ..settings import (
+    Settings,
+    clear_api_key,
+    get_api_key,
+    key_hint,
+    key_source,
+    load_settings,
+    save_settings,
+    set_api_key,
+    settings_dir,
+)
 from .pipeline import CANDIDATE, RECRUITER, Engine, EngineConfig
 
 SETTABLE = {"backend", "loopback_device", "mic_device", "enable_mic", "save_transcript", "job_description"}
@@ -152,9 +165,22 @@ class App:
         self.emit_threadsafe(event)
         self.loop.call_soon_threadsafe(lambda: self.broadcast(self.state()))
 
+    def _import(self, group: str, path: str) -> dict:
+        try:
+            r = downloads.import_from(group, Path(path))
+            out = {"type": "imported", "group": group, "imported": list(r.imported), "missing": list(r.missing),
+                   "rejected": list(r.rejected), "error": None}
+        except RuntimeError as e:
+            out = {"type": "imported", "group": group, "imported": [], "missing": [], "rejected": [], "error": str(e)}
+        finally:
+            self._downloading.discard(group)
+        return out
+
     def state(self) -> dict:
+        found = key_source()
         return {"type": "state", "running": bool(self.engine and self.engine.running),
-                "backend": self.settings.backend, "has_key": get_api_key() is not None,
+                "backend": self.settings.backend, "has_key": found is not None,
+                "key_source": found[0] if found else None, "key_hint": key_hint(found[1]) if found else "",
                 "local_available": self.plan != "none" and find_gguf() is not None and find_server() is not None,
                 "speech_ready": self.speech_ready(), "downloads": downloads.status(),
                 "downloading": sorted(self._downloading),
@@ -184,6 +210,20 @@ class App:
                 self._downloading.add(group)
                 asyncio.get_running_loop().run_in_executor(None, self._download, group)
             return self.state()
+        if cmd == "import_models":
+            group, path = str(msg.get("group", "")), str(msg.get("path", "")).strip().strip('"')
+            if group not in downloads.groups():
+                return {"type": "error", "text": f"unknown download {group!r}"}
+            if not path:
+                return {"type": "error", "text": "Choose the folder or zip that holds the model files."}
+            if group in self._downloading:
+                return {"type": "error", "text": "That model is already being downloaded or imported."}
+            self._downloading.add(group)
+            out = await asyncio.to_thread(self._import, group, path)
+            if self.engine is not None and not self.engine.running:
+                await asyncio.to_thread(self.reset_engine)
+            self.broadcast(self.state())
+            return out
         if cmd == "stop":
             if self.engine is not None:
                 await asyncio.to_thread(self.engine.stop)

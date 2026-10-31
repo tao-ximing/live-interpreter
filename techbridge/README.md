@@ -14,7 +14,8 @@ call audio ──► speech recognition ──► term cards (instant, reviewed 
 uv pip install --python .venv/Scripts/python.exe -r techbridge/requirements.txt
 ```
 
-Text only, no audio (Gemini key in `GEMINI_API_KEY` or saved from the app):
+Text only, no audio (Gemini key: one saved from the app, else `GEMINI_API_KEY` / `GOOGLE_API_KEY` from the
+process, user or system environment; the app asks only when none is found and shows it masked):
 
 ```bash
 .venv/Scripts/python.exe -m techbridge.cli "We made the Kafka consumers idempotent"
@@ -53,6 +54,9 @@ powershell -File techbridge/packaging/build.ps1 -Jobs 2
 Builds `engine.exe` (PyInstaller, no model weights) and the NSIS installer
 `techbridge/app/src-tauri/target/release/bundle/nsis/TechBridge_0.1.0_x64-setup.exe`. On first run the app
 offers the downloads in `data/downloads.json` into `%LOCALAPPDATA%\TechBridge\models` (verified by SHA-256).
+Instead of downloading, "I have the files…" / Settings → Models imports a folder or zip the user already has
+(e.g. the workspace `models/asr`): files are matched by name + size, checked by SHA-256, and hard-linked into the
+store when on the same drive (no extra disk), else copied.
 The installer is unsigned for the pilot: Windows SmartScreen shows "More info → Run anyway".
 
 ## Data

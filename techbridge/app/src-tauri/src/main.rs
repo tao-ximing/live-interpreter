@@ -58,6 +58,7 @@ fn capture_hidden(_window: &WebviewWindow, _hidden: bool) -> Result<(), String> 
 fn main() {
     let sidecar = Arc::new(Sidecar::default());
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Arc::clone(&sidecar))
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {

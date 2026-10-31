@@ -1,8 +1,10 @@
 """User settings and secrets.
 
-The Gemini key comes from the Windows Credential Manager (via `keyring`) when the app has
-stored one, else from GEMINI_API_KEY in the process or Windows user environment (the same
-lookup ekb uses). It is never written to a settings file.
+Gemini key lookup: a key the user saved in the app (Windows Credential Manager, via `keyring`)
+wins, because saving one is a deliberate override; otherwise GEMINI_API_KEY or GOOGLE_API_KEY
+from the process environment, the Windows user environment or the system environment. The app
+asks for a key only when none of these has one. The key is never written to a settings file and
+never sent to the UI; the UI gets `key_hint()`, dots plus the last four characters.
 """
 from __future__ import annotations
 
@@ -15,6 +17,8 @@ from pathlib import Path
 KEYRING_SERVICE = "TechBridge"
 KEYRING_USER = "gemini-api-key"
 KEY_ENV = "GEMINI_API_KEY"
+KEY_ENVS = (KEY_ENV, "GOOGLE_API_KEY")   # both are read by Google's own SDKs
+_SYSTEM_ENV = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
 
 
 def settings_dir() -> Path:
@@ -56,25 +60,57 @@ def save_settings(s: Settings, path: Path | None = None) -> None:
     path.write_text(json.dumps(asdict(s), indent=2), encoding="utf-8")
 
 
-def get_api_key() -> str | None:
+def _saved_key() -> str | None:
     try:
         import keyring
-        key = keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
-        if key:
-            return key
+        return keyring.get_password(KEYRING_SERVICE, KEYRING_USER) or None
     except Exception:  # noqa: BLE001 - no keyring backend: fall back to the environment
-        pass
-    key = os.environ.get(KEY_ENV)
-    if key:
-        return key
-    if sys.platform == "win32":
-        import winreg
+        return None
+
+
+def _registry_env(name: str) -> str | None:
+    """A variable set in Windows after this process started (user first, then system)."""
+    if sys.platform != "win32":
+        return None
+    import winreg
+    for hive, sub in ((winreg.HKEY_CURRENT_USER, "Environment"), (winreg.HKEY_LOCAL_MACHINE, _SYSTEM_ENV)):
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
-                return winreg.QueryValueEx(k, KEY_ENV)[0]
+            with winreg.OpenKey(hive, sub) as k:
+                value = str(winreg.QueryValueEx(k, name)[0]).strip()
         except OSError:
-            return None
+            continue
+        if value:
+            return value
     return None
+
+
+def env_api_key() -> tuple[str, str] | None:
+    """(variable name, key) from the environment, or None."""
+    for name in KEY_ENVS:
+        value = (os.environ.get(name) or "").strip() or _registry_env(name)
+        if value:
+            return name, value
+    return None
+
+
+def key_source() -> tuple[str, str] | None:
+    """("saved", key) | (env variable name, key) | None."""
+    saved = _saved_key()
+    if saved:
+        return "saved", saved
+    return env_api_key()
+
+
+def get_api_key() -> str | None:
+    found = key_source()
+    return found[1] if found else None
+
+
+def key_hint(key: str | None) -> str:
+    """What the UI may show of a key: dots and the last four characters."""
+    if not key:
+        return ""
+    return "•" * 8 + (key[-4:] if len(key) >= 12 else "")
 
 
 def set_api_key(key: str) -> None:

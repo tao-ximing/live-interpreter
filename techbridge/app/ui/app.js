@@ -61,6 +61,7 @@ function handle(e) {
     case "devices": return fillDevices(e);
     case "error": return toast(e.text);
     case "download": return onDownload(e);
+    case "imported": return onImported(e);
     case "reversed": return onReversed(e);
   }
 }
@@ -71,26 +72,15 @@ function applyState(s) {
   $("startBtn").disabled = false;
   $("startBtn").textContent = running ? "Stop" : "Start";
   setStatus(running ? "Listening" : readyText(s), running);
-  const problem = setupProblem(s);
-  $("setupNotice").hidden = !problem;
-  $("setupText").textContent = problem ? problem.text : "";
-  $("setupAction").hidden = !(problem && problem.action);
-  if (problem && problem.action) {
-    $("setupAction").textContent = problem.action;
-    $("setupAction").onclick = () => send("download", { group: problem.group });
-  }
-  const local = s.downloads.local;
-  $("localDl").hidden = s.local_plan === "none" || local.installed;
-  $("getLocal").textContent = s.downloading.includes("local") ? "Downloading…" : `Download (${gb(local.bytes)})`;
-  $("getLocal").disabled = s.downloading.includes("local");
-  $("getLocal").onclick = () => send("download", { group: "local" });
+  showSetup(setupProblem(s));
+  renderModels(s);
   // settings sheet
   document.querySelectorAll('input[name="backend"]').forEach((r) => { r.checked = r.value === s.backend; });
   $("localRadio").disabled = !s.local_available;
   $("localNote").textContent = s.local_available
     ? `— runs on ${s.gpu ? s.gpu.name : "this PC"}; nothing leaves this PC`
     : (s.local_plan === "none" ? "— needs an NVIDIA graphics card with free memory" : "— the local model is not installed yet");
-  $("keyState").textContent = s.has_key ? "A key is saved." : "No key saved yet.";
+  renderKey(s);
   $("keyBox").hidden = s.backend !== "gemini";
   $("micOn").checked = s.settings.enable_mic;
   $("saveTranscript").checked = s.settings.save_transcript;
@@ -104,12 +94,115 @@ function readyText(s) {
 function setupProblem(s) {
   if (!s.speech_ready) {
     const busy = s.downloading.includes("speech");
-    return { text: busy ? "Downloading speech recognition…" : "One-time setup: download speech recognition to listen to calls.",
-             action: busy ? null : `Download (${gb(s.downloads.speech.bytes)})`, group: "speech" };
+    return { kind: busy ? "busy" : "speech",
+             text: busy ? "Getting speech recognition ready…" : "One-time setup: speech recognition, needed to listen to calls." };
   }
-  if (s.backend === "gemini" && !s.has_key) return { text: "Add a Gemini API key in Settings (⚙) to get explanations." };
-  if (s.backend === "local" && !s.local_available) return { text: "The on-this-PC version is not set up here. Download it in Settings, or switch to Online." };
+  // The engine looks in the environment first (GEMINI_API_KEY / GOOGLE_API_KEY); ask only when none is found.
+  if (s.backend === "gemini" && !s.has_key) return { kind: "key", text: "Add your Gemini API key to get explanations." };
+  if (s.backend === "local" && !s.local_available) {
+    return { kind: "text", text: "The on-this-PC version is not set up here. Download or import it in Settings, or switch to Online." };
+  }
   return null;
+}
+
+function showSetup(problem) {
+  $("setupNotice").hidden = !problem;
+  $("setupText").textContent = problem ? problem.text : "";
+  $("setupButtons").hidden = !(problem && problem.kind === "speech");
+  $("setupKey").hidden = !(problem && problem.kind === "key");
+  if (problem && problem.kind === "speech") $("setupDownload").textContent = `Download (${gb(state.downloads.speech.bytes)})`;
+}
+
+function renderModels(s) {
+  let anyMissing = false;
+  document.querySelectorAll("#modelsBox .model").forEach((row) => {
+    const group = row.dataset.group;
+    const info = s.downloads[group];
+    const busy = s.downloading.includes(group);
+    row.hidden = !(group === "speech" || s.local_plan !== "none");
+    if (!row.hidden && !info.installed) anyMissing = true;
+    row.querySelector(".state").textContent = info.installed ? "— installed"
+      : busy ? "— working…" : `— not installed (${gb(info.bytes)})`;
+    row.querySelectorAll("button").forEach((b) => { b.disabled = busy; b.hidden = info.installed; });
+    row.querySelector(".dl").textContent = busy ? "Working…" : "Download";
+    row.querySelector(".dl").onclick = () => send("download", { group });
+    row.querySelector(".imp-folder").onclick = () => pickAndImport(group, true);
+    row.querySelector(".imp-zip").onclick = () => pickAndImport(group, false);
+  });
+  $("importRow").hidden = !anyMissing;
+}
+
+const SOURCE_LABEL = {
+  saved: "Saved in Windows Credential Manager",
+  GEMINI_API_KEY: "Using your GEMINI_API_KEY environment variable",
+  GOOGLE_API_KEY: "Using your GOOGLE_API_KEY environment variable",
+};
+let keyEntryOpen = false;
+
+function renderKey(s) {
+  const st = $("keyState");
+  st.replaceChildren();
+  if (s.has_key) {
+    st.append(`${SOURCE_LABEL[s.key_source] || "Key found"} · `);
+    const code = document.createElement("code");
+    code.textContent = s.key_hint;                     // dots + last four; the key itself never reaches the UI
+    st.append(code);
+  } else {
+    st.textContent = "No key found in Windows and none saved here yet.";
+  }
+  $("changeKey").hidden = !s.has_key || keyEntryOpen;
+  $("clearKey").hidden = s.key_source !== "saved";
+  $("keyEntry").hidden = s.has_key && !keyEntryOpen;
+}
+
+function saveKey(input) {
+  const key = input.value.trim();
+  input.value = "";
+  if (!key) { toast("Paste a key first."); return; }
+  keyEntryOpen = false;
+  send("set_api_key", { key });
+}
+
+// Folder / zip picker: Tauri's dialog plugin in the app; in a plain browser, the path box.
+async function pickAndImport(group, folder) {
+  const dialog = tauri && tauri.dialog;
+  if (!dialog) {
+    if (!$("settings").open) $("settings").showModal();
+    $("importGroup").value = group;
+    $("importPath").focus();
+    toast("Paste the folder or zip path, then press Import.");
+    return;
+  }
+  try {
+    const picked = await dialog.open(folder
+      ? { directory: true, title: "Folder that holds the model files" }
+      : { directory: false, title: "Model zip", filters: [{ name: "Zip archive", extensions: ["zip"] }] });
+    if (typeof picked === "string" && picked) startImport(group, picked);
+  } catch (err) {
+    toast(`Could not open the file picker: ${err}`);
+  }
+}
+
+function startImport(group, path) {
+  const row = document.querySelector(`#modelsBox .model[data-group="${group}"]`);
+  if (row) row.querySelector(".progress").textContent = "Checking the files…";
+  if (group === "speech" && state && !state.speech_ready) $("setupText").textContent = "Checking the files…";
+  send("import_models", { group, path });
+}
+
+function onImported(e) {
+  let text;
+  if (e.error) text = `Import failed: ${e.error}`;
+  else if (!e.missing.length) text = e.imported.length ? `Imported ${e.imported.length} file(s). Ready.` : "Already installed.";
+  else {
+    const names = e.missing.map((m) => m.split("/").pop());
+    text = `Imported ${e.imported.length} file(s); still missing: ${names.join(", ")}.`
+      + (e.rejected.length ? " Some files had the right name but different contents (another version?)." : "")
+      + " Download fetches only what is missing.";
+  }
+  const row = document.querySelector(`#modelsBox .model[data-group="${e.group}"]`);
+  if (row) row.querySelector(".progress").textContent = text;
+  toast(text);
 }
 
 const gb = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
@@ -121,9 +214,10 @@ function onDownload(e) {
   if (e.group === "speech") {
     $("setupNotice").hidden = false;
     $("setupText").textContent = text;
-    $("setupAction").hidden = e.state !== "error";        // offer a retry only after a failure
+    $("setupButtons").hidden = e.state !== "error";       // offer a retry (or an import) only after a failure
   }
-  else $("localProgress").textContent = text;
+  const row = document.querySelector(`#modelsBox .model[data-group="${e.group}"]`);
+  if (row) row.querySelector(".progress").textContent = text;
   if (e.state === "error") toast(e.text);
   if (e.state === "done") toast("Download complete.");
 }
@@ -329,8 +423,20 @@ function wire() {
   document.querySelectorAll('input[name="backend"]').forEach((r) => {
     r.onchange = () => send("set_settings", { backend: r.value });
   });
-  $("saveKey").onclick = () => { send("set_api_key", { key: $("keyInput").value }); $("keyInput").value = ""; };
+  $("saveKey").onclick = () => saveKey($("keyInput"));
+  $("keyInput").onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); saveKey($("keyInput")); } };
+  $("setupKeySave").onclick = () => saveKey($("setupKeyInput"));
+  $("setupKeyInput").onkeydown = (ev) => { if (ev.key === "Enter") saveKey($("setupKeyInput")); };
+  $("changeKey").onclick = () => { keyEntryOpen = true; renderKey(state); $("keyInput").focus(); };
   $("clearKey").onclick = () => send("clear_api_key");
+  $("setupDownload").onclick = () => send("download", { group: "speech" });
+  $("setupImport").onclick = () => pickAndImport("speech", true);
+  $("importGo").onclick = () => {
+    const path = $("importPath").value.trim();
+    if (!path) { toast("Paste the path of a folder or zip first."); return; }
+    startImport($("importGroup").value, path);
+    $("importPath").value = "";
+  };
   $("loopbackSel").onchange = () => send("set_settings", { loopback_device: deviceValue($("loopbackSel")) });
   $("micSel").onchange = () => send("set_settings", { mic_device: deviceValue($("micSel")) });
   $("micOn").onchange = () => send("set_settings", { enable_mic: $("micOn").checked });

@@ -238,3 +238,45 @@ def test_start_is_idempotent_and_key_changes_wait_for_stop(kb, tmp_path, monkeyp
     refused = asyncio.run(scenario())
     assert len(starts) == 1
     assert refused["type"] == "error" and "Stop listening" in refused["text"]
+
+
+def test_state_carries_a_masked_key_never_the_key(kb, tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    from techbridge import settings as st
+    secret = "AIzaSyExampleExampleExampleExampl3xQk"
+    monkeypatch.setattr(st, "_saved_key", lambda: None)
+    monkeypatch.setattr(st, "_registry_env", lambda name: None)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", secret)
+
+    async def scenario():
+        app = App(asyncio.get_running_loop(), kb=kb, engine_factory=lambda: None)
+        return app.state()
+
+    s = asyncio.run(scenario())
+    assert s["has_key"] and s["key_source"] == "GEMINI_API_KEY" and s["key_hint"].endswith("3xQk")
+    assert secret not in json.dumps(s)
+
+
+def test_import_models_command_reports_and_refreshes_state(kb, tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    from techbridge import downloads
+    calls = []
+
+    def fake_import(group, source, root=None):
+        calls.append((group, Path(source)))
+        return downloads.ImportResult(("asr/a.onnx",), ("asr/b.onnx",), ())
+
+    monkeypatch.setattr(downloads, "import_from", fake_import)
+
+    async def scenario():
+        app = App(asyncio.get_running_loop(), kb=kb, engine_factory=lambda: None)
+        ok = await app.handle({"cmd": "import_models", "group": "speech", "path": r'"C:\models\asr"'})
+        bad = await app.handle({"cmd": "import_models", "group": "nope", "path": "x"})
+        empty = await app.handle({"cmd": "import_models", "group": "speech", "path": "  "})
+        return ok, bad, empty, app._downloading
+
+    ok, bad, empty, busy = asyncio.run(scenario())
+    assert calls == [("speech", Path(r"C:\models\asr"))]          # surrounding quotes from "Copy as path" removed
+    assert ok["type"] == "imported" and ok["missing"] == ["asr/b.onnx"] and not busy
+    assert bad["type"] == "error" and empty["type"] == "error"

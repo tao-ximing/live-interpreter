@@ -9,3 +9,7 @@ select = ["E", "F", "W", "I"]
 "**/reverse.py" = ["E501"]
 "**/eval/run_eval.py" = ["E501"]
 "**/data/draft_cards.py" = ["E501"]   # card table and drafting prompt
+
+[lint.isort]
+# The outer project and this package are first-party wherever ruff is run from.
+known-first-party = ["interpreter", "techbridge"]

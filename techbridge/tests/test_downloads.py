@@ -146,3 +146,66 @@ def test_interrupted_extraction_is_redone_and_not_counted_as_installed(tmp_path,
     downloads.download("g", lambda *a: None, root=root, session=session)
     assert (root / "rt" / "llama-server.exe").exists() and downloads.installed("g", root)
     assert session.ranges == []                                       # nothing re-downloaded
+
+
+# ---------------------------------------------------------------------------- import
+
+def _write(folder: Path, name: str, data: bytes) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(data)
+    return folder / name
+
+
+def test_import_from_a_folder_links_matching_files_and_unpacks_zips(tmp_path, manifest):
+    src = tmp_path / "my models" / "nested"
+    _write(src, "model.bin", manifest["u1"])
+    _write(src, "tokens.txt", manifest["u2"])
+    _write(src, "rt.zip", manifest["u3"])
+    _write(src, "unrelated.txt", b"ignore me")
+    store = tmp_path / "store"
+    r = downloads.import_from("g", tmp_path / "my models", root=store)
+    assert sorted(r.imported) == ["m/model.bin", "m/tokens.txt", "rt/rt.zip"]
+    assert r.missing == () and r.rejected == ()
+    assert downloads.installed("g", store) and (store / "rt" / "llama-server.exe").read_bytes() == b"exe"
+    assert (src / "model.bin").exists()                  # the user's own copy is left alone
+    assert not list(store.rglob("*.part"))
+
+
+def test_import_rejects_a_wrong_checksum_and_reports_what_is_missing(tmp_path, manifest):
+    src = tmp_path / "src"
+    bad = bytearray(manifest["u1"])
+    bad[0] ^= 1                                          # same name and size, different content
+    _write(src, "model.bin", bytes(bad))
+    _write(src, "tokens.txt", manifest["u2"])
+    store = tmp_path / "store"
+    r = downloads.import_from("g", src, root=store)
+    assert r.imported == ("m/tokens.txt",)
+    assert set(r.missing) == {"m/model.bin", "rt/rt.zip"}
+    assert len(r.rejected) == 1 and r.rejected[0].endswith("model.bin")
+    assert not downloads.installed("g", store)
+
+
+def test_import_from_a_model_archive_zip(tmp_path, manifest):
+    archive = tmp_path / "sherpa-model.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("sherpa-model/model.bin", manifest["u1"])
+        z.writestr("sherpa-model/tokens.txt", manifest["u2"])
+    store = tmp_path / "store"
+    r = downloads.import_from("g", archive, root=store)
+    assert sorted(r.imported) == ["m/model.bin", "m/tokens.txt"] and r.missing == ("rt/rt.zip",)
+    assert (store / "m" / "model.bin").read_bytes() == manifest["u1"]
+
+
+def test_import_then_download_fetches_only_the_rest(tmp_path, manifest):
+    src = tmp_path / "src"
+    _write(src, "model.bin", manifest["u1"])
+    store = tmp_path / "store"
+    downloads.import_from("g", src, root=store)
+    session = FakeSession(manifest)
+    downloads.download("g", lambda *a: None, root=store, session=session)
+    assert len(session.ranges) == 2 and downloads.installed("g", store)
+
+
+def test_import_from_a_missing_path_is_a_readable_error(tmp_path, manifest):
+    with pytest.raises(RuntimeError, match="no such file or folder"):
+        downloads.import_from("g", tmp_path / "nope", root=tmp_path / "store")

@@ -142,7 +142,9 @@
 
 ### 5.3 模型文件
 
-遵守 model-storage 约定：exe 里**不打包权重**。首次启动按 registry key 下载到 `%LOCALAPPDATA%\TechBridge\models`（用 `$MODEL_STORE` 覆盖 registry `root`），带进度条和校验和；`techbridge/config/models.yaml` 只写 key。CUDA 运行库 ~500 MB + 模型 ~5 GB。
+遵守 model-storage 约定：exe 里**不打包权重**。模型进 `%LOCALAPPDATA%\TechBridge\models`，两种方式由用户在应用里选：点「Download」按 `data/downloads.json` 下载（进度条、SHA-256 校验、断点续传）；或「Import folder / zip / 粘贴路径」导入已有文件（按文件名 + 大小匹配、校验 SHA-256，同盘硬链接不占空间，跨盘复制；缺的文件再点下载只补缺的）。CUDA 运行库 ~650 MB + 模型 ~3.6 GB。
+
+Gemini key：先用应用里保存的（Windows 凭据管理器），否则自动读 `GEMINI_API_KEY` / `GOOGLE_API_KEY`（进程、用户、系统环境变量），都没有才提示输入；输入框是密码框，界面只显示「来源 + 8 个圆点 + 末 4 位」，key 本身不发给 UI。
 
 ### 5.4 壳：Tauri 2 + Python sidecar
 
@@ -247,6 +249,8 @@ P0–P1 是纯文本，可以先做；P2 起涉及音频和 GPU 测试。
 | P3 UI | Tauri 2 外壳 + 纯 HTML/JS 界面 | 浏览器里对真实引擎的端到端操作（打字解释、卡片、摘要、设置、下载提示）；Rust 编译与 clippy 通过 | 在桌面窗口里实际打开（游戏中不弹窗口）、防截屏效果 |
 | P4 打包 | PyInstaller 引擎（92 MB，不含权重）、首启下载（带校验和续传）、NSIS 安装包构建脚本 | 冻结后的 engine.exe 冒烟测试（就绪、缺模型提示、用 Gemini 解释）；下载器的续传 / 校验 / 解压测试 | 真实下载 1.15 GB / 3.15 GB、干净 Win11 上的安装 |
 | P5 反向 | `reverse.py`：客户的话 → 真实需求 + 1–3 个技术方向（由小到大）+ 需要先确认的问题；输入框里切换「Customer said → tech」 | 假后端单测；浏览器里对真实 Gemini 走通 | 没有测试集和评测；麦克风 lane 还不能走反向（只支持打字） |
+
+模型导入与 key 检测（2026-10-31）：从工作区 `models/asr` 真实导入语音模型 8 个文件 0.9 s（硬链接）；本机 `GEMINI_API_KEY` 自动识别、界面只显示末 4 位。
 
 API 实测用量：每句约 720 个输入 token、140 个输出 token（`gemini-3.5-flash`）。
 
