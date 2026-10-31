@@ -61,6 +61,7 @@ function handle(e) {
     case "devices": return fillDevices(e);
     case "error": return toast(e.text);
     case "download": return onDownload(e);
+    case "reversed": return onReversed(e);
   }
 }
 
@@ -239,6 +240,27 @@ function append(el) {
   if (atBottom) feed.scrollTop = feed.scrollHeight;
 }
 
+function onReversed(e) {
+  $("empty").hidden = true;
+  if (e.error) { toast(e.error); return; }
+  const node = $("reverseTpl").content.firstElementChild.cloneNode(true);
+  node.querySelector(".said-text").textContent = e.said;
+  node.querySelector(".need").textContent = e.need || "";
+  for (const [term, why] of e.directions) {
+    const li = document.createElement("li");
+    const b = document.createElement("b");
+    b.textContent = term;
+    li.append(b, ` — ${why}`);
+    node.querySelector(".directions").append(li);
+  }
+  for (const q of e.questions) {
+    const li = document.createElement("li");
+    li.textContent = q;
+    node.querySelector(".questions ul").append(li);
+  }
+  append(node);
+}
+
 // ---------------------------------------------------------------- summary
 
 function showSummary(md) {
@@ -288,11 +310,15 @@ function wire() {
   $("closeSummary").onclick = () => $("summary").close();
   $("settingsBtn").onclick = () => { send("list_devices"); $("settings").showModal(); };
   $("restart").onclick = () => boot();
+  $("mode").onchange = () => {
+    $("typed").placeholder = $("mode").value === "customer" ? "Type what the customer said…" : "Type what the candidate said…";
+  };
   $("composer").onsubmit = (ev) => {
     ev.preventDefault();
     const text = $("typed").value.trim();
     if (!text) return;
-    send("submit_text", { text });
+    if ($("mode").value === "customer") send("reverse_text", { text });
+    else send("submit_text", { text });
     $("typed").value = "";
   };
   document.querySelectorAll('input[name="backend"]').forEach((r) => {

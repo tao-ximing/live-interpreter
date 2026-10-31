@@ -6,5 +6,6 @@ select = ["E", "F", "W", "I"]
 [lint.per-file-ignores]
 # Model prompts are prose the model reads; they stay one rule per line instead of being wrapped.
 "**/explainer.py" = ["E501"]
+"**/reverse.py" = ["E501"]
 "**/eval/run_eval.py" = ["E501"]
 "**/data/draft_cards.py" = ["E501"]   # card table and drafting prompt

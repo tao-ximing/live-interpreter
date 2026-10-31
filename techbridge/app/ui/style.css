@@ -91,3 +91,12 @@ details ol { margin: 6px 0 0; padding-left: 20px; font-size: 14px; }
 .overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: grid; place-items: center; }
 .overlay .sheet { background: var(--panel); border-radius: 14px; width: min(420px, calc(100vw - 32px)); }
 .toast { position: fixed; left: 50%; bottom: 74px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 14px; max-width: calc(100vw - 32px); }
+
+.composer .mode { width: auto; flex: none; }
+.turn.reverse { border-left: 4px solid var(--ai); }
+.turn.reverse .label-line, .turn.reverse .questions .label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--ai); }
+.turn.reverse .said-text { margin: 0; color: var(--muted); font-size: 14px; }
+.turn.reverse .need { font-size: 16px; }
+.turn.reverse .directions { margin: 0; padding-left: 20px; }
+.turn.reverse .directions li { margin: 4px 0; }
+.turn.reverse .questions ul { margin: 4px 0 0; padding-left: 20px; }

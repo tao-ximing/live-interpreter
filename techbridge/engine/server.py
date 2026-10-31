@@ -7,13 +7,15 @@ reads to connect to ws://127.0.0.1:N/?token=.... The port is random and the toke
 (or $TECHBRIDGE_TOKEN when the shell passes one), so no other local program can drive the engine.
 
 Client -> engine (JSON, "cmd"):
-  get_state | start | stop | submit_text {text, speaker?} | summary | list_devices | download {group}
+  get_state | start | stop | submit_text {text, speaker?} | reverse_text {text} | summary | list_devices
+  download {group}
   set_settings {backend?, loopback_device?, mic_device?, enable_mic?, save_transcript?, job_description?}
   set_api_key {key} | clear_api_key | feedback {target, vote, note?} | shutdown
 Engine -> client: every engine event (engine/pipeline.py) plus
   state {running, backend, has_key, local_available, gpu, asr_model, settings}
   devices {loopback: [[i, name]], input: [[i, name]]} | error {text}
   download {group, state: running|done|error, done, total, file, text}
+  reversed {said, need, directions: [[term, why]], questions, cards, error}
 """
 from __future__ import annotations
 
@@ -37,6 +39,7 @@ from ..explainer import Explainer
 from ..gpu import local_plan, nvidia_gpu
 from ..kb import ConceptKB, app_cards_path
 from ..local_llm import ensure_local_llm, find_gguf, find_server
+from ..reverse import translate
 from ..settings import Settings, clear_api_key, get_api_key, load_settings, save_settings, set_api_key, settings_dir
 from .pipeline import CANDIDATE, Engine, EngineConfig
 
@@ -176,6 +179,13 @@ class App:
                 return {"type": "error", "text": "Nothing to explain."}
             self.engine_().submit_text(text, msg.get("speaker", CANDIDATE))
             return None
+        if cmd == "reverse_text":
+            text = str(msg.get("text", "")).strip()
+            backend = self.engine_().explainer.backend
+            if not text or backend is None:
+                return {"type": "error", "text": "Nothing to translate." if not text else "No model backend yet."}
+            out = await asyncio.to_thread(translate, backend, self.kb, text, self.engine_().history())
+            return {"type": "reversed", **asdict(out)}
         if cmd == "summary":
             return await asyncio.to_thread(self.engine_().summary)
         if cmd == "list_devices":

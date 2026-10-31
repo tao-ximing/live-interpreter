@@ -35,7 +35,11 @@
 </main>
 
 <form class="composer" id="composer">
-  <input id="typed" autocomplete="off" placeholder="Type what the candidate said…" aria-label="Candidate's words">
+  <select id="mode" aria-label="What you are typing" class="mode">
+    <option value="candidate">Candidate said</option>
+    <option value="customer">Customer said → tech</option>
+  </select>
+  <input id="typed" autocomplete="off" placeholder="Type what the candidate said…" aria-label="Typed words">
   <button class="primary">Explain</button>
 </form>
 
@@ -110,6 +114,16 @@
     <div class="defs"></div>
     <details class="said"><summary>What they said</summary><p class="raw"></p></details>
     <div class="vote"><button data-vote="1" title="Helpful">👍</button><button data-vote="-1" title="Not helpful">👎</button></div>
+  </article>
+</template>
+
+<template id="reverseTpl">
+  <article class="turn reverse">
+    <div class="label-line">Customer said</div>
+    <p class="said-text"></p>
+    <div class="need"></div>
+    <ol class="directions"></ol>
+    <div class="questions"><span class="label">Confirm first</span><ul></ul></div>
   </article>
 </template>
 
