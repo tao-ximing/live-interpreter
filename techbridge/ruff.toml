@@ -5,5 +5,5 @@ select = ["E", "F", "W", "I"]
 
 [lint.per-file-ignores]
 # Model prompts are prose the model reads; they stay one rule per line instead of being wrapped.
-"explainer.py" = ["E501"]
-"eval/run_eval.py" = ["E501"]
+"**/explainer.py" = ["E501"]
+"**/eval/run_eval.py" = ["E501"]
