@@ -1,0 +1,216 @@
+# TechBridge — 技术话术 ⇄ 非技术话术 实时翻译器（Plan）
+
+> 状态：**P0 完成初稿（2026-10-31）**——概念卡、别名、匹配器、候选人测试集都已生成；别名和测试集是 LLM 草稿，**待人工审核**。
+> 重建概念卡：`uv run --no-project --with openpyxl --with pyyaml python -I techbridge/data/build_kb.py <xlsx>`
+> 测试：`.venv/Scripts/python.exe -m pytest techbridge/tests`
+
+## 1. 目标与范围
+
+| 方向 | 用户 | 场景 | 阶段 |
+|---|---|---|---|
+| tech → plain | 技术招聘 recruiter（非技术） | initial screen 时候选人说 "I built a RAG pipeline on pgvector with a reranker"，recruiter 实时看到它是什么意思、有没有料、可以追问什么 | **v1** |
+| plain → tech | 面试者 / FDE 去客户现场 | 客户说 "dispatchers just need to know which trucks are late"，工具给出对应的技术方案/术语 | v2 |
+
+- Windows、非技术用户 → **一个安装包，双击即用**，不碰命令行、不装 Python。
+- 两套后端在 UI 里切换：**本地版**（需要 NVIDIA GPU）/ **API 版**（Gemini，用户自带 key）。
+- v1 只支持在本机进行的通话（Zoom/Teams 等）：系统音频 = 候选人，麦克风 = recruiter。
+- 暂不当产品做：没有后端服务、账号、支付。
+
+## 2. 决策记录
+
+| 日期 | 决定 |
+|---|---|
+| 2026-10-29 | 本地版只走 GPU；4B 走 CPU 不做也不测（太慢，实时失效）；无 NVIDIA GPU 的机器只给 API 版 |
+| 2026-10-30 | API 版用 **Gemini flash-lite**，必须付费层（免费层数据可能被用于训练） |
+| 2026-10-30 | 计费 = **用户自带 key**（BYOK）；试用期用 GCP 新客 credit（约 3 个月） |
+| 2026-10-30 | 翻译之余**给 `signal` 和 `follow_up`**；措辞、要不要保留，等 HR 实际用完反馈再定 |
+| 2026-10-30 | v1 不做电话面 / 线下面 |
+| 2026-10-30 | 翻译方式 = **先查词库，再让模型有依据地改写，库外词由模型解释并标注**（§4） |
+| 2026-10-30 | **transcript 是唯一事实来源**，改写不能加料、不能把错话说顺（§4.2） |
+| 2026-10-31 | 壳 = **Tauri 2 + Python sidecar**（§5.4） |
+| 2026-10-31 | UI 输出**只给英文**（recruiter 是英文用户） |
+| 2026-10-31 | 试用期**不做代码签名、不做自动更新**：只给一个 HR 用，附「SmartScreen → 更多信息 → 仍要运行」说明；当产品做时再加签名和 Tauri updater |
+| 2026-10-31 | **可选喂 JD**：开始会话时可粘贴 / 选择 JD，进缓存前缀，让追问对准岗位重点 |
+| 2026-10-31 | **做会后总结**：会话结束一次调用，生成发给 hiring manager 的 plain 摘要，带「复制」按钮方便贴进 ATS（同样遵守 §4.2） |
+
+## 3. 金标数据（`fde_technical_to_plain_english_1000.xlsx`）
+
+- 结构：**100 个技术概念 × 10 种沟通目的**（概念解释、业务价值、风险沟通、UAT 验收、采购决策、方案建议、类比解释、需求确认、问题处理、上线汇报），10 个主题领域各 100 行。每个概念带 `潜在业务价值`、`主要风险`、`验收观察`、`参考来源URL`。另有 sheet `真实案例22`（含「表达技巧」列）。
+- Technical English 大多是模板句（"Our implementation uses X in this workflow."），只有「概念解释」是真正的技术句子。
+- `数据属性` 全部标为「创作示例，非原话」；`真实案例22` 的英文也是「编辑改写」。听众是 FDE → 客户，不是候选人第一人称口语。
+- 结论：它是**概念卡片库 + 风格范例**，不是候选人场景的测试集。
+
+用途：
+1. **词库种子**：压成 100 张概念卡 `{concept, aliases, domain, plain_definition, analogy, business_value, risk, acceptance_check, source_url}`。
+2. **评测**：「概念解释」+「类比解释」200 行作为术语解释的金标。
+3. **v2 素材**：`真实案例22` 的表达技巧做 plain → tech 的 few-shot。
+4. 来源和许可不明 → 不原样打包进 exe，只发布自己改写过的词库。
+
+## 4. 翻译方式
+
+### 4.1 三层：先查表，再有依据地改写
+
+1. **查表（代码，确定性）**：别名正则命中（复用 `interpreter.glossary` 的匹配规则，不用 embedding）→ 立刻出预制卡片：0 延迟、0 编造、每次一致。
+2. **整句改写（LLM，有依据）**：命中的卡片 + 最近对话 + 本轮发言 → 一次流式调用，输出严格 JSON：
+   ```json
+   {"corrected": "ASR 纠错后的原句",
+    "plain": "一两句 recruiter 能懂的转述",
+    "terms": [{"term": "pgvector", "plain": "...", "from_kb": false}],
+    "signal": "concrete | vague | buzzword-heavy",
+    "follow_up": "一个能验证深度的追问"}
+   ```
+   纠错和改写合在一次调用里（沿用 `DialogueInterpreter` 的做法）。候选人说的是组合句，逐词查表拼不出句意，所以需要这一层。
+3. **库外词（LLM 现场解释）**：UI 标「AI 解释」以区别于「已审核」；同时写日志，事后审核入库。
+
+**词库规模**：100 个概念不够覆盖 recruiter 场景（Kafka、Kubernetes、React、各家云服务…）。目标 500–1000 条，**LLM 离线批量起草 + 人工审核**入库。别名同时用于 ASR 纠错。词库与 App 分开更新。
+
+**输出粒度**：候选人常一口气说一分钟 → 按「一轮发言」出改写，`signal` / `follow_up` 只在发言够长时给；术语卡片放侧栏，避免刷屏。
+
+### 4.2 忠实性：transcript 是唯一事实来源
+
+可信度从高到低：音频 > ASR transcript > `corrected` > `plain`。下游每一层只能比上一层少说，不能多说。
+
+1. **`corrected` 只修 ASR 层面的错误**（听错的词、术语、人名），不改内容：候选人说错的地方照样保留。
+2. **`plain` 用转述语气**：「候选人说他们……」，而不是「他们……」。
+3. **含糊的地方保持含糊**：没讲的（怎么做的、本人负责哪部分、数字怎么来的）不补全，必要时直接写「没说明 X」，交给 `follow_up`。
+4. **术语解释和候选人的说法分开**：卡片讲「RAG 是什么」（词库）；`plain` 只讲「他说他做了什么」（transcript）。
+5. **代码兜底**：`plain` 里的数字、百分比、专有名词、技术词必须能在 transcript 里找到；找不到就丢弃这条改写，只留卡片。
+6. **v1 不判断技术上对不对**：模型无法核实；可疑之处通过 `follow_up` 让 recruiter 追问。
+7. **防指令注入**：transcript 作为引文数据放进 prompt，`signal` 只依据内容本身。
+
+## 5. 架构
+
+```
+┌──────────────── TechBridge.exe（Tauri 2 壳，WebView2 UI）────────────────┐
+│ 字幕 | 每轮 plain 转述 | 术语卡片 | 追问 | 后端切换 | API key 设置 | 👍👎 │
+└──────────────▲──────────────────────────────────────────────────────────┘
+               │ WebSocket JSON 事件（127.0.0.1，随机端口 + 启动 token）
+┌──────────────┴──────── engine.exe（PyInstaller 冻结的 Python sidecar）────┐
+│ 复用外层 interpreter.*：                                                    │
+│   LoopbackCapture / MicCapture / AutoGain / EchoCanceller                   │
+│   create_asr / ConfuciusAsr / parakeet-semi                                 │
+│   SeqTracker / put_newest / Glossary / MeetingLog / ensure_llama_server     │
+│ 新增：ConceptKB · Explainer lane · ChatBackend · 忠实性检查                  │
+└──────▲───────────────────────────────────▲─────────────────────────────────┘
+       │ OpenAI 兼容 /v1/chat               │
+  llama-server.exe（本地 Qwen3-4B，GPU）    Gemini flash-lite（API）
+```
+
+### 5.1 精简 pipeline，不改外层代码
+
+`InterpreterPipeline`（698 行）把 EN→ZH 翻译、TTS、助手、面试 lane 写死在一起，外层 `interpreter/` 还有未提交的 WIP。所以：
+
+- `techbridge/engine/pipeline.py`（~250 行）只组合外层的底层积木，不 import `InterpreterPipeline`；外层代码零改动。
+- 重复超过 ~100 行时，再给外层加「translator 可注入」的 seam，单独提交。
+- 开发态把仓库根加入 `sys.path`；打包时 `interpreter` 一起收进 sidecar。
+- 麦克风 lane（recruiter）开着但不解释，只作为上下文（"tell me about your Kafka work" 决定下一段怎么解读）。
+
+### 5.2 两套后端
+
+| | 本地版 | API 版 |
+|---|---|---|
+| ASR | Confucius4-R2T2（llama-server，GPU）；显存不够时退到 parakeet-semi（CPU） | 同左，音频不出机器 |
+| LLM | llama-server + Qwen3-4B-Instruct（GPU） | Gemini flash-lite（keep-alive Session、关 thinking、前缀缓存；参考 `ekb/runtime/direct_gemini.py`） |
+| 出机器的数据 | 无 | 只有文本 |
+| 硬件 | NVIDIA GPU，显存 ~5.5–6 GB | 任何电脑 |
+
+- 本地 LLM 用 llama-server 而不是 Ollama：单目录可执行文件，项目已在用，且是 OpenAI 兼容接口 → 两个后端共用一个 `ChatBackend`，切换只换 `base_url` + key。
+- 启动时检测 GPU 和可用显存：无 NVIDIA GPU → 本地选项置灰；显存不够 → ASR 退到 CPU。
+- API 失败（断网、超时、试用到期）→ 第 1 层查表照常工作，UI 显示降级状态。
+
+### 5.3 模型文件
+
+遵守 model-storage 约定：exe 里**不打包权重**。首次启动按 registry key 下载到 `%LOCALAPPDATA%\TechBridge\models`（用 `$MODEL_STORE` 覆盖 registry `root`），带进度条和校验和；`techbridge/config/models.yaml` 只写 key。CUDA 运行库 ~500 MB + 模型 ~5 GB。
+
+### 5.4 壳：Tauri 2 + Python sidecar
+
+重活都在 Python（sherpa-onnx、PyAudioWPatch、llama-server 编排），壳只负责 UI、进程管理、托盘、置顶，Rust 代码量很小。Tauri 用系统自带的 WebView2，壳约 10 MB；Electron 多约 140 MB 且用不上 Node 生态；全 Rust 重写成本远大于收益。
+
+- PyInstaller 冻结 sherpa-onnx / PyAudioWPatch 的 DLL 收集 → P4 第一步做空跑 spike。
+- 未签名 exe 会被杀软误报 / SmartScreen 拦截 → 试用期附绕过说明，不签名（§2）。
+- sidecar 崩溃 → Tauri 侧看门狗重启 + UI 显示状态。
+- 浮窗设 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`：recruiter 共享屏幕时候选人看不到。
+
+## 6. 目录结构
+
+`techbridge/` 本身就是 Python 包，和 `interpreter/` 同级，从仓库根 `import techbridge.kb`。✅ = 已有。
+
+```
+techbridge/
+  __init__.py  PLAN.md                              ✅
+  tools/sample_gold.py          # 金标抽样            ✅
+  data/
+    build_kb.py                 # xlsx + aliases.yaml → concepts.jsonl / cases.jsonl（不提交 xlsx）✅
+    aliases.yaml                # 别名 + ASR 误听（LLM 草稿，待审核）  ✅
+    concepts.jsonl  cases.jsonl # 100 张卡（90 术语 + 10 情境）/ 22 个真实案例  ✅
+  kb.py                         # ConceptKB：加载 + 别名匹配 + 误听提示  ✅
+  backends.py                   # ChatBackend：llama-server / Gemini，OpenAI 兼容
+    explainer.py                # 一次调用 → Explained(corrected, plain, terms, signal, follow_up)
+    faithfulness.py             # §4.2 第 5 条的代码兜底
+    engine/pipeline.py          # 精简实时 pipeline
+    engine/server.py            # WebSocket 事件服务
+    settings.py                 # 后端、设备、API key（存 Windows Credential Manager）
+    cli.py                      # 文本模式：一句进 → JSON 出（评测、调 prompt）
+  eval/
+    candidate_utterances.jsonl  # 150 句候选人口吻测试集（LLM 草稿，待审核）  ✅
+    README.md                   # 类别与字段说明      ✅
+    run_eval.py
+  app/                          # Tauri 2 工程
+  packaging/                    # PyInstaller spec、llama-server、NSIS
+  tests/                        # test_kb.py、test_testset.py  ✅
+```
+
+## 7. 评测
+
+1. **候选人口吻测试集**（主测试集）：从概念生成 ~150 句第一人称、口语化、带 ASR 噪声的句子，人工审核后入库。必须包含：堆 buzzword 但空洞、含糊、吹嘘、技术上说错、夹带指令注入的句子。
+2. **术语解释一致性**：`terms[].plain` 与金标「概念解释」比对（embedding 相似度粗筛 + 抽样人工 / LLM-judge 复核）。
+3. **忠实性**：`plain` 有没有加料、有没有把错话说成对的（§4.2）。
+4. **可读性**：Flesch reading ease、平均句长、残留未解释的术语。
+5. **延迟**：final → 卡片 <100 ms；final → plain 首字：本地 GPU <1 s，API <1.5 s。
+6. **对比**：Qwen3-4B（本地 GPU）vs Gemini flash-lite，同一测试集出表。
+7. **测试音频**：没有真实候选人录音 → 用公开的 mock tech interview 视频做 testclips（仅内部评测），覆盖口音和语速。
+8. **HR 反馈**：每张卡片 / 每段改写加 👍👎，写本地日志。
+
+## 8. 资源与成本
+
+- **本地版**（P2 做测量工具）：`testclips/` 回放 10 分钟，每秒采样 `nvidia-smi` 每进程显存 / 利用率 + psutil CPU / RAM，出峰值 / 均值表，并看 ASR 和 LLM 抢 GPU 时延迟会不会被拉长。
+  估算（待实测替换）：Confucius ~2.5 GB 显存 · Qwen3-4B Q4 ~2.5 GB + KV ~0.5 GB · 预览 ASR 1–2 核 CPU · 引擎 <1 核 · WebView2 ~150 MB RAM。
+- **API 版**：读 Gemini 返回的 `usageMetadata`，按场累计 token（含缓存命中）和估算金额，UI 显示「本场约 $x」；单价放配置，以 Google 当前价目表为准。粗估一场 30 分钟：输入 ~200k token，输出 ~16k token。
+- **BYOK 引导**：首次运行给图文步骤（AI Studio 申请 key → GCP 挂 billing / 新客 credit），说明免费层的隐私和限速问题；429、试用到期给友好提示。
+
+## 9. 合规、隐私、授权
+
+- 录音 / 转写前提醒获取候选人同意（首次使用 + 每次开始会话；澳洲各州规定不同）。
+- API 模式标明「文本会发送到 Google Gemini」；本地模式标明「全部在本机」。
+- 会议日志默认不保存，由用户主动开启；API key 存 Credential Manager。
+- 定位是「帮助理解」，不是「评价候选人」：`signal` 措辞中性，不能变成自动打分或淘汰。
+- 模型许可（2026-10-30 查过原文）：
+  - Qwen3：Apache-2.0，可商用。
+  - parakeet-tdt-0.6b-v3：CC-BY-4.0，可商用、可再分发，需署名 → About 页写出 NVIDIA、许可证和链接。
+  - Confucius4-R2T2：NetEase Model Use License，可免费商用（月活超 1 亿或年营收超 10 亿人民币才需单独申请）。① 分发时附带版权声明和协议全文，并约束下游；② §4.2 禁止用于自动化雇佣决定等高风险场景；③ §3.4(c) 禁止用其输出改进别的 AI 模型 → 不拿它的转写去微调 Qwen。适用中国法律、北京仲裁。
+
+## 10. 分阶段
+
+| 阶段 | 内容 | 完成标准 |
+|---|---|---|
+| **P0 数据** | `build_kb.py` 出 100 张概念卡 + 别名；生成并人工审核候选人测试集；词库扩充流程 | jsonl 入库，别名匹配单测通过 |
+| **P1 文本引擎** | `kb` + `backends` + `explainer` + `faithfulness` + `cli`，先不接音频 | 测试集上 Qwen3-4B 与 Gemini 出对比表；忠实性检查生效 |
+| **P2 实时引擎** | 精简 pipeline + WebSocket server + 资源测量工具 | `testclips/` 回放跑通，延迟达标，出资源表 |
+| **P3 UI** | Tauri 窗口：字幕 / 转述 / 卡片 / 追问 / 👍👎；后端切换；key 设置；首次运行引导；JD 输入；会后总结 + 复制 | 非技术用户不看文档能开始一次会话 |
+| **P4 打包** | PyInstaller spike → llama-server sidecar → NSIS 安装包 → 首启下载模型 + GPU 检测 | 干净 Win11 上双击即用；无 GPU 机器只给 API 版 |
+| **P5 反向** | plain → tech；`真实案例22` 做 few-shot | 单独测试集 + 评测 |
+
+P0–P1 是纯文本，可以先做；P2 起涉及音频和 GPU 测试。
+
+## 11. 风险与对策
+
+1. **ASR 听错技术词**（pgvector、Argo CD、口音）——最大的质量风险 → 词库别名 + 对话上下文纠错。
+2. **系统音频里不只有候选人**：panel 面、通知音、浏览器视频都会进 loopback → v1 假设「远端 = 候选人」并在 UI 写明；panel 面要说话人分离，v1 之后。
+3. **不戴耳机时的回声**：候选人的声音进麦克风，被当成 recruiter 的话 → 以 loopback 为参考做 AEC（现有 `EchoCanceller` 只处理 TTS 回声），或要求戴耳机。
+4. **蓝牙耳机切换设备**：通话中 A2DP 切 HFP 会改变默认输出设备，loopback 采集中断 → 监听设备变化并自动重连。
+5. **小显存笔记本**：8 GB 的 GPU 加上 Zoom / 浏览器占用很紧 → 检测可用显存，不够就把 ASR 退到 CPU（省 ~2.5 GB）。非 NVIDIA 显卡以后可以看 llama.cpp Vulkan 后端。
+6. **试用 credit 是否算付费层**：要确认用试用 credit 挂的 billing 是否算 Gemini 付费层、credit 能否抵扣 Gemini API 费用（在 AI Studio 里看 key 显示的 tier）。
+
+## 12. v1 之后
+
+- 电话面 / 线下面。线下一个麦克风两个人混在一路，需要说话人分离；电话面建议改用电脑端通话（Teams 拨号、WhatsApp 桌面版），回到系统音频方案。
