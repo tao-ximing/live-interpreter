@@ -87,6 +87,8 @@ label.choice input { width: auto; }
 details ol { margin: 6px 0 0; padding-left: 20px; font-size: 14px; }
 .md ul { padding-left: 20px; margin: 4px 0 10px; }
 .md p { margin: 6px 0; }
+.md h3 { margin: 12px 0 2px; font-size: 15px; }
+.md h3:first-child { margin-top: 0; }
 
 .overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: grid; place-items: center; }
 .overlay .sheet { background: var(--panel); border-radius: 14px; width: min(420px, calc(100vw - 32px)); }

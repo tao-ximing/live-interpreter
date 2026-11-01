@@ -406,7 +406,9 @@ function renderMarkdown(md) {
     const item = line.match(/^\s*[-*]\s+(.*)$/);
     if (item) { if (!inList) { html += "<ul>"; inList = true; } html += `<li>${inline(item[1])}</li>`; continue; }
     if (inList) { html += "</ul>"; inList = false; }
-    if (line.trim()) html += `<p>${inline(line)}</p>`;
+    const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
+    if (heading) html += `<h3>${inline(heading[1])}</h3>`;
+    else if (line.trim()) html += `<p>${inline(line)}</p>`;
   }
   return html + (inList ? "</ul>" : "");
 }
