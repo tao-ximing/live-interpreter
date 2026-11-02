@@ -14,12 +14,16 @@ call audio ──► speech recognition ──► term cards (instant, reviewed 
 uv pip install --python .venv/Scripts/python.exe -r techbridge/requirements.txt
 ```
 
-Text only, no audio (Gemini key: one saved from the app, else `GEMINI_API_KEY` / `GOOGLE_API_KEY` from the
-process, user or system environment; the app asks only when none is found and shows it masked):
+Command line, no window (Gemini key: one saved from the app, else `GEMINI_API_KEY` / `GOOGLE_API_KEY` from the
+process, user or system environment; the app asks only when none is found and shows it masked). It drives the
+running app when there is one, else a private engine; JSON out. Guide for AI agents: [CLI.md](CLI.md).
 
 ```bash
-.venv/Scripts/python.exe -m techbridge.cli "We made the Kafka consumers idempotent"
+.venv/Scripts/python.exe -m techbridge.cli explain "We made the Kafka consumers idempotent"
+.venv/Scripts/python.exe -m techbridge.cli --backend local explain --summary "first answer" "second answer"
 ```
+
+Installed: `%LOCALAPPDATA%\TechBridge\engine\engine.exe cli ...` (same commands).
 
 Desktop app with the dev engine (Rust toolchain + Node needed once):
 

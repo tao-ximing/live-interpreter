@@ -204,7 +204,8 @@ def test_server_requires_the_token_and_relays_events(kb, tmp_path, monkeypatch):
         return seen
 
     seen = asyncio.run(scenario())
-    assert seen == ["final", "cards", "explained"]
+    assert [t for t in seen if t != "submitted"] == ["final", "cards", "explained"]
+    assert "submitted" in seen
     assert (tmp_path / "TechBridge" / "feedback.jsonl").exists()
 
 

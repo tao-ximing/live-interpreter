@@ -190,11 +190,11 @@ class Engine:
         self._threads, self._captures, self.running = [], [], False
         self._emit(None, {"type": "status", "text": "Stopped"})
 
-    def submit_text(self, text: str, speaker: str = CANDIDATE) -> int:
-        """Typed input: treated like a finished utterance from `speaker` (works without audio)."""
+    def submit_text(self, text: str, speaker: str = CANDIDATE) -> tuple[int, bool]:
+        """Typed input: treated like a finished utterance from `speaker` (works without audio).
+        Returns (id, explaining): False when the line is only kept as context."""
         seg = next(self._ids)
-        self._final(None, speaker, seg, text.strip(), typed=True)
-        return seg
+        return seg, self._final(None, speaker, seg, text.strip(), typed=True)
 
     def summary(self) -> dict:
         backend = self.explainer.backend
@@ -205,11 +205,12 @@ class Engine:
 
     # -- workers ----------------------------------------------------------------------
 
-    def _final(self, sess: _Session | None, speaker: str, seg: int, text: str, typed: bool = False) -> None:
+    def _final(self, sess: _Session | None, speaker: str, seg: int, text: str, typed: bool = False) -> bool:
+        """Emit a finished utterance; True when it was queued for an explanation."""
         self._emit(sess, {"type": "final", "speaker": speaker, "id": seg, "text": text})
         if speaker == RECRUITER:
             self._remember(RECRUITER, text)
-            return
+            return False
         cards = [asdict(c) for c in self.explainer.cards_only(text)]
         self._emit(sess, {"type": "cards", "id": seg, "cards": cards})
         continues = self._open_sentence          # the end of a sentence the ASR cut: never small talk
@@ -217,8 +218,9 @@ class Engine:
         if len(text) >= self.cfg.min_chars and (len(text.split()) >= self.cfg.min_words or cards or continues):
             behind = {"type": "status", "text": "Explanations falling behind; skipped the oldest."}
             put_newest(self._pending, (seg, text, typed), lambda: self._emit(sess, behind))
-        else:
-            self._remember(CANDIDATE, text)
+            return True
+        self._remember(CANDIDATE, text)
+        return False
 
     def _asr_lane(self, sess: _Session, capture, asr, preview, speaker: str) -> None:
         agc = AutoGain()

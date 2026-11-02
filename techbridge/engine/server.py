@@ -4,15 +4,21 @@
 
 Startup prints one line, `TECHBRIDGE_READY {"port": N, "token": "..."}`, which the Tauri shell
 reads to connect to ws://127.0.0.1:N/?token=.... The port is random and the token is per launch
-(or $TECHBRIDGE_TOKEN when the shell passes one), so no other local program can drive the engine.
+(or $TECHBRIDGE_TOKEN when the shell passes one). The same {port, token, pid} goes to
+%LOCALAPPDATA%\\TechBridge\\engine.json so the CLI (techbridge/cli.py, docs: CLI.md) can drive the running
+app; that folder is the user's own, so only programs running as this user can read it.
+TECHBRIDGE_DISCOVERY=0 skips the file (engines the CLI starts for itself); TECHBRIDGE_BACKEND=gemini|local
+overrides the saved backend without saving it.
 
 Client -> engine (JSON, "cmd"):
   get_state | start | stop | submit_text {text, speaker?} | reverse_text {text} | summary | list_devices
+  (submit_text replies submitted {id, speaker, explaining}; explaining=false: kept as context only)
   download {group} | import_models {group, path}   (path: a folder, a zip or one file on this PC)
   set_settings {backend?, loopback_device?, mic_device?, enable_mic?, save_transcript?, job_description?}
   set_local_model {path}   (a .gguf file; "" = back to the default model)
   set_api_key {key} | clear_api_key | feedback {target, vote, note?} | shutdown
-Engine -> client: every engine event (engine/pipeline.py) plus
+Engine -> client: every engine event (engine/pipeline.py); a state reply also goes to the other
+clients, so the window follows a command the CLI sent. Plus
   state {running, backend, has_key, key_source (saved|GEMINI_API_KEY|GOOGLE_API_KEY|null), key_hint (dots +
          last 4; the key itself never reaches the UI), local_available, local_model {name, file, bytes,
          custom} | null, gpu, asr_model, settings}
@@ -70,6 +76,9 @@ class App:
         self.loop = loop
         self.kb = kb or ConceptKB.load(app_cards_path())
         self.settings: Settings = load_settings()
+        override = os.environ.get("TECHBRIDGE_BACKEND")    # CLI test engines: not saved to settings.json
+        if override in ("gemini", "local"):
+            self.settings = self.settings.with_(backend=override)
         if use_gguf(self.settings.local_gguf):     # the picked file is gone or broken: use the default
             use_gguf(None)
         self.clients: set[ServerConnection] = set()
@@ -138,10 +147,11 @@ class App:
     def emit_threadsafe(self, event: dict) -> None:
         self.loop.call_soon_threadsafe(self.broadcast, event)
 
-    def broadcast(self, event: dict) -> None:
+    def broadcast(self, event: dict, exclude: ServerConnection | None = None) -> None:
         msg = json.dumps(event, ensure_ascii=False, default=str)
         for ws in list(self.clients):
-            asyncio.ensure_future(self._send(ws, msg))
+            if ws is not exclude:
+                asyncio.ensure_future(self._send(ws, msg))
 
     @staticmethod
     async def _send(ws: ServerConnection, msg: str) -> None:
@@ -240,8 +250,8 @@ class App:
             speaker = msg.get("speaker", CANDIDATE)
             if speaker not in (CANDIDATE, RECRUITER):
                 return {"type": "error", "text": "speaker must be CANDIDATE or RECRUITER"}
-            (await self.engine_async()).submit_text(text[:MAX_TEXT], speaker)
-            return None
+            seg, explaining = (await self.engine_async()).submit_text(text[:MAX_TEXT], speaker)
+            return {"type": "submitted", "id": seg, "speaker": speaker, "explaining": explaining}
         if cmd == "reverse_text":
             text = str(msg.get("text", "")).strip()[:MAX_TEXT]
             engine = await self.engine_async()
@@ -348,6 +358,8 @@ async def serve_app(app: App, token: str, port: int = 0, ready=print) -> None:
                     reply = {"type": "error", "text": str(e)}
                 if reply is not None:
                     await ws.send(json.dumps(reply, ensure_ascii=False, default=str))
+                    if reply.get("type") == "state":     # a CLI started or stopped it: the window follows
+                        app.broadcast(reply, exclude=ws)
         finally:
             app.clients.discard(ws)
 
@@ -357,15 +369,37 @@ async def serve_app(app: App, token: str, port: int = 0, ready=print) -> None:
         await asyncio.Future()
 
 
+def discovery_path() -> Path:
+    """Where the app's engine leaves {port, token, pid} for the CLI (the user's own folder)."""
+    return settings_dir() / "engine.json"
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)  # type: ignore[union-attr]
     token = os.environ.get("TECHBRIDGE_TOKEN") or secrets.token_urlsafe(24)
     port = int(os.environ.get("TECHBRIDGE_PORT", "0"))
+    discoverable = os.environ.get("TECHBRIDGE_DISCOVERY", "1") != "0"   # CLI-started engines stay private
+    path = discovery_path()
+
+    def ready(line: str) -> None:
+        print(line)
+        if discoverable:
+            info = json.loads(line.split(" ", 1)[1])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({**info, "pid": os.getpid()}), encoding="utf-8")
 
     async def run() -> None:
-        await serve_app(App(asyncio.get_running_loop()), token, port)
+        await serve_app(App(asyncio.get_running_loop()), token, port, ready=ready)
 
-    asyncio.run(run())
+    try:
+        asyncio.run(run())
+    finally:
+        if discoverable:
+            try:
+                if json.loads(path.read_text(encoding="utf-8")).get("pid") == os.getpid():
+                    path.unlink()
+            except (OSError, ValueError):
+                pass
 
 
 if __name__ == "__main__":

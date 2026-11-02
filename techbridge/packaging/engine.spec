@@ -20,7 +20,7 @@ a = Analysis(  # noqa: F821
         collect_submodules("techbridge", filter=lambda m: not any(
             part in m for part in (".tests", ".app", ".eval", ".packaging", ".tools", "build_kb")))
         + ["interpreter.asr_semi", "interpreter.asr_confucius", "keyring.backends.Windows",
-           "websockets.asyncio.server", "pyaudiowpatch"]
+           "websockets.asyncio.server", "websockets.sync.client", "pyaudiowpatch"]
     ),
     excludes=["ekb", "faster_whisper", "librosa", "torch", "tkinter", "matplotlib", "pandas", "openpyxl",
               "PIL", "IPython", "pytest", "techbridge.tests", "techbridge.eval"],
