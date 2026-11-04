@@ -12,6 +12,7 @@ if (-not (Test-Path "$repo\techbridge\data\cards.jsonl")) { throw "techbridge\da
 Write-Host "== engine.exe"
 & $py -m PyInstaller --noconfirm --clean --distpath "$PSScriptRoot\dist" --workpath "$PSScriptRoot\build" "$PSScriptRoot\engine.spec"
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+Copy-Item "$repo\techbridge\CLI.md" "$PSScriptRoot\dist\engine\CLI.md"   # next to engine.exe, for AI agents
 
 Write-Host "== installer"
 Push-Location "$repo\techbridge\app"

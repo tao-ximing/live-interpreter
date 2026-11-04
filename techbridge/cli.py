@@ -3,6 +3,7 @@
 Every command prints JSON, one object per line. It drives the running app when there is one (what
 it does shows up in the window), else starts a private engine for the command. Guide: techbridge/CLI.md.
 
+    python -m techbridge.cli docs           (the full guide - read it first)
     python -m techbridge.cli status
     python -m techbridge.cli explain "We made the Kafka consumers idempotent"
     engine.exe cli explain --summary "first answer" "second answer"      (installed app)
@@ -185,6 +186,16 @@ def cmd_send(client, args) -> int:
 # ---------------------------------------------------------------- arguments
 
 APP_ONLY = {"start", "stop", "watch"}        # meaningless on a private engine that exits with the command
+GUIDE = Path(__file__).with_name("CLI.md")   # bundled with engine.exe too (packaging/engine.spec)
+
+
+def cmd_docs() -> int:
+    """The guide for AI agents, as plain Markdown (the one command that is not JSON and needs no engine)."""
+    try:
+        print(GUIDE.read_text(encoding="utf-8"), end="", flush=True)
+    except OSError as e:
+        return fail(f"cannot read the guide {GUIDE}: {e}", ENGINE_ERROR)
+    return OK
 
 
 def parser() -> argparse.ArgumentParser:
@@ -197,6 +208,7 @@ def parser() -> argparse.ArgumentParser:
                     help="model for a private engine, not saved (implies --engine private)")
     sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
+    sub.add_parser("docs", help="print the guide for AI agents (Markdown; read it first)")
     sub.add_parser("status", help="engine state: running, backend, key, models, settings")
     sub.add_parser("start", help="start listening to the call (app only)")
     sub.add_parser("stop", help="stop listening (app only)")
@@ -246,6 +258,8 @@ COMMANDS = {"status": cmd_status, "start": cmd_start, "stop": cmd_stop, "explain
 def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
     args = parser().parse_args(argv)
+    if args.command == "docs":
+        return cmd_docs()
     from .client import EngineError, connect  # noqa: PLC0415 - keeps `--help` fast
 
     engine_backend = args.backend          # a private engine's model; `set --backend` is the saved one

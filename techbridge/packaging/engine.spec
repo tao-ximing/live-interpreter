@@ -15,6 +15,7 @@ a = Analysis(  # noqa: F821
     datas=[
         (os.path.join(TB, "data", "cards.jsonl"), "techbridge/data"),
         (os.path.join(TB, "data", "downloads.json"), "techbridge/data"),
+        (os.path.join(TB, "CLI.md"), "techbridge"),          # `engine.exe cli docs`
     ],
     hiddenimports=(
         collect_submodules("techbridge", filter=lambda m: not any(

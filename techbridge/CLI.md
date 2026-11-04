@@ -11,7 +11,8 @@ what happened. Read this page once; `--help` on any command has the same options
 | Installed app | `"%LOCALAPPDATA%\TechBridge\engine\engine.exe" cli` (the installer's default folder) |
 | This repository | `.venv\Scripts\python.exe -m techbridge.cli` (from the repository root) |
 
-Below, `tb` stands for either prefix.
+Below, `tb` stands for either prefix. `tb docs` prints this guide (it also sits next to `engine.exe` as
+`CLI.md`); it is the only command whose output is not JSON, and it needs no engine.
 
 ## Which engine it talks to
 

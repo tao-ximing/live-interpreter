@@ -113,6 +113,12 @@ def test_app_only_commands_need_the_app(tmp_path, monkeypatch, capsys):
     assert code == cli.USAGE
 
 
+def test_docs_prints_the_guide_without_an_engine(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))      # no app, and no private engine is started
+    assert cli.main(["docs"]) == cli.OK
+    assert capsys.readouterr().out.startswith("# TechBridge CLI")
+
+
 def test_a_stale_discovery_file_is_ignored(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     discovery_path().parent.mkdir(parents=True)
