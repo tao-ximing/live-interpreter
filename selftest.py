@@ -1,14 +1,15 @@
-"""Offline self-test: ASR on bundled test wavs, TTS synthesis for zh/en."""
+"""Offline self-test: the preview ASR on its bundled test wavs, TTS synthesis for zh/en."""
 import sys
 import time
 import wave
+from pathlib import Path
 
 import numpy as np
 
 sys.stdout.reconfigure(encoding="utf-8")
 
 from interpreter.asr import StreamingAsr
-from interpreter.config import AppConfig
+from interpreter.config import EN_ASR_MODELS, AppConfig
 from interpreter.tts_engine import BilingualTts
 
 cfg = AppConfig()
@@ -23,10 +24,10 @@ def read_wav(path: str) -> tuple[np.ndarray, int]:
 def test_asr() -> None:
     print("== ASR test ==")
     t0 = time.monotonic()
-    asr = StreamingAsr(cfg.asr)
+    asr_cfg = EN_ASR_MODELS[cfg.en_asr_fast_model or "nemo-80ms"]
+    asr = StreamingAsr(asr_cfg)
     print(f"ASR model loaded in {time.monotonic() - t0:.1f}s")
-    from interpreter.config import ASR_MODEL_DIR
-    for wav in sorted((ASR_MODEL_DIR / "test_wavs").glob("*.wav"))[:3]:
+    for wav in sorted((Path(asr_cfg.encoder).parent / "test_wavs").glob("*.wav"))[:3]:
         samples, sr = read_wav(str(wav))
         t0 = time.monotonic()
         finals = []

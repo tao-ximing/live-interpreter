@@ -1,18 +1,387 @@
-# 术语表：翻译时强制使用的对照。格式：原文 = 译文（保留原文就写成 X = X）
-# 改完保存即可，下一段翻译立即生效，不用重启。
+# 词表 —— 保存即生效，下一段翻译/纠错立即使用，不用重启。两种写法：
+#
+#   原文 = 译文          翻译时强制使用。原则：专有名词/缩写保留英文，中文只负责解释，
+#                        例如 RAG = RAG（检索增强生成），而不是把 RAG 翻掉。
+#   听错 -> 正确写法     ASR 常见听错 → 规范写法。作为"可能的听错"提示给纠错模型，
+#                        由它结合上下文决定是否采用（不会盲目正则替换）。
+#
+# 匹配是整词、不分大小写：log 不会命中 technology，rack 不会命中 track。
+# 只注入当前句子命中的条目，所以文件再长也不拖慢翻译。
+#
+# 注意：过于通用的单词（state / image / table / log / record / index …）别放进
+# 翻译表——它们在日常语义下会被强制翻成技术义（建筑面试里的 state 大概率是"州"）。
+
+# ---- AI 产品 / 公司 ------------------------------------------------------------
 Claude = Claude
+Claude Code = Claude Code
 ChatGPT = ChatGPT
 Gemini = Gemini
 Copilot = Copilot
 OpenAI = OpenAI
 Anthropic = Anthropic
 DeepSeek = DeepSeek
-token = token
-tokens = token
-prompt = 提示词
+Qwen = Qwen
+Ollama = Ollama
 transformer = Transformer
 attention head = 注意力头
 KV cache = KV 缓存
 fine-tuning = 微调
-RAG = RAG
 AGI = AGI
+
+# ---- Stakeholder / 项目沟通 ------------------------------------------------------
+stakeholder = 利益相关方
+stakeholders = 利益相关方
+stakeholder management = 利益相关方管理
+stakeholder alignment = 利益相关方对齐
+stakeholder expectations = 利益相关方预期
+expectation management = 预期管理
+buy-in = 认同 / 支持
+alignment = 对齐 / 达成一致
+sign-off = 正式确认 / 批准
+escalation = 升级处理
+escalate = 向上升级处理
+blocker = 阻塞项
+dependency = 依赖项
+constraint = 约束
+trade-off = 权衡
+scope = 范围
+scope creep = 范围蔓延
+out of scope = 超出范围
+change request = 变更请求
+requirement = 需求
+business requirement = 业务需求
+technical requirement = 技术需求
+acceptance criteria = 验收标准
+definition of done = 完成标准
+mitigation = 缓解措施
+ownership = 责任归属 / 主责
+accountability = 问责责任
+handover = 交接
+handoff = 移交
+follow-up = 跟进
+action item = 待办事项
+next steps = 下一步
+decision maker = 决策人
+subject matter expert = 领域专家
+SME = 领域专家
+business owner = 业务负责人
+product owner = 产品负责人
+technical lead = 技术负责人
+
+# ---- 需求发现 / Business Analysis ------------------------------------------------
+discovery = 需求发现 / 前期调研
+requirements gathering = 需求收集
+requirements discovery = 需求发现
+requirements clarification = 需求澄清
+ambiguous requirement = 模糊需求
+unclear requirement = 不明确的需求
+business rule = 业务规则
+edge case = 边界情况
+edge cases = 边界情况
+happy path = 正常流程
+failure path = 失败路径
+workflow = 工作流
+business process = 业务流程
+process mapping = 流程梳理
+current state = 当前状态
+future state = 目标状态
+as-is = 当前流程
+to-be = 目标流程
+pain point = 痛点
+bottleneck = 瓶颈
+root cause = 根本原因
+root cause analysis = 根因分析
+RCA = 根因分析
+five whys = 五个为什么
+workaround = 临时解决方案
+manual intervention = 人工介入
+human intervention = 人工介入
+
+# ---- Automation / Integration -------------------------------------------------
+automation = 自动化
+workflow automation = 工作流自动化
+end-to-end automation = 端到端自动化
+straight-through processing = 直通式处理
+STP = 直通式处理
+integration = 系统集成
+system integration = 系统集成
+API integration = API 集成
+API = API
+endpoint = API 端点
+webhook = Webhook
+callback = 回调
+payload = 请求数据 / 载荷
+authentication = 身份认证
+authorization = 权限授权
+OAuth = OAuth
+access token = 访问令牌
+refresh token = 刷新令牌
+service account = 服务账号
+service principal = 服务主体
+credential = 凭据
+credentials = 凭据
+rate limit = 速率限制
+retry logic = 重试逻辑
+fallback = 回退方案
+failover = 故障切换
+
+# ---- Pipeline / Backend ---------------------------------------------------------
+pipeline = 处理管线 / 流程
+processing pipeline = 处理管线
+data pipeline = 数据管线
+ingestion = 数据摄取
+data ingestion = 数据摄取
+pre-processing = 预处理
+post-processing = 后处理
+validation = 校验
+normalisation = 标准化
+normalization = 标准化
+transformation = 数据转换
+mapping = 映射
+routing = 路由
+orchestration = 编排
+orchestrator = 编排器
+message queue = 消息队列
+event-driven = 事件驱动
+event-driven architecture = 事件驱动架构
+asynchronous = 异步
+synchronous = 同步
+concurrency = 并发
+parallelism = 并行
+race condition = 竞态条件
+locking = 加锁
+mutex = 互斥锁
+state management = 状态管理
+idempotent = 幂等的
+idempotency = 幂等性
+atomic operation = 原子操作
+
+# ---- 数据库 / 数据 ----------------------------------------------------------------
+PostgreSQL = PostgreSQL
+Postgres = Postgres
+SQL = SQL
+database = 数据库
+schema = 数据模式 / Schema
+primary key = 主键
+foreign key = 外键
+data migration = 数据迁移
+database migration = 数据库迁移
+data model = 数据模型
+reference data = 参考数据
+master data = 主数据
+data integrity = 数据完整性
+data quality = 数据质量
+deduplication = 去重
+versioning = 版本管理
+audit trail = 审计记录
+
+# ---- 文档处理 / OCR / Order Automation -------------------------------------------
+document processing = 文档处理
+document extraction = 文档信息提取
+document intelligence = Document Intelligence（文档智能）
+OCR = OCR（光学字符识别）
+parser = 解析器
+parsing = 解析
+Excel parser = Excel 解析器
+PDF parser = PDF 解析器
+structured data = 结构化数据
+unstructured data = 非结构化数据
+semi-structured data = 半结构化数据
+field extraction = 字段提取
+confidence score = 置信度
+validation rule = 校验规则
+business validation = 业务校验
+order automation = 订单自动化
+sales order = 销售订单
+purchase order = 采购订单
+PO = 采购订单
+ERP = ERP
+item code = 商品编码
+SKU = SKU
+EAN = EAN
+item master = Item Master（商品主数据）
+customer matching = 客户匹配
+item matching = 商品匹配
+account mapping = 账户映射
+store mapping = 门店映射
+pricing = 定价
+discount = 折扣
+freight = 运费
+forward date = 未来交付日期
+
+# ---- AI / LLM / RAG -----------------------------------------------------------------
+AI = AI
+LLM = 大语言模型
+large language model = 大语言模型
+prompt = 提示词
+prompt engineering = 提示词工程
+system prompt = 系统提示词
+context window = 上下文窗口
+token = token
+tokens = token
+inference = 推理
+latency = 延迟
+throughput = 吞吐量
+hallucination = 幻觉
+grounding = grounding（依据约束）
+RAG = RAG（检索增强生成）
+retrieval augmented generation = 检索增强生成
+retrieval = 检索
+embedding = 向量嵌入
+embeddings = 向量嵌入
+vector database = 向量数据库
+semantic search = 语义搜索
+reranking = 重排序
+reranker = 重排序模型
+chunking = 分块
+metadata = 元数据
+cosine similarity = 余弦相似度
+
+# ---- Agent / MCP ------------------------------------------------------------------
+agent = AI Agent（智能体）
+AI agent = AI Agent（智能体）
+agentic = Agentic（智能体式）
+agentic workflow = 智能体工作流
+agent loop = Agent 循环
+tool calling = 工具调用
+function calling = 函数调用
+tool use = 工具使用
+MCP = MCP
+Model Context Protocol = MCP（模型上下文协议）
+MCP server = MCP Server
+MCP client = MCP Client
+short-term memory = 短期记忆
+long-term memory = 长期记忆
+human in the loop = 人在回路
+human-in-the-loop = 人在回路
+HITL = 人在回路
+guardrail = 护栏
+guardrails = 安全护栏 / 约束机制
+evaluation = 评测
+eval = 评测
+evals = 评测
+
+# ---- Production Engineering -------------------------------------------------------
+production environment = 生产环境
+staging = 预发布环境
+development environment = 开发环境
+deployment = 部署
+deploy = 部署
+rollout = 上线 / 灰度发布
+release = 发布
+rollback = 回滚
+hotfix = 紧急修复
+production issue = 生产问题
+bug = Bug / 缺陷
+regression = 回归问题
+regression testing = 回归测试
+unit test = 单元测试
+integration test = 集成测试
+end-to-end test = 端到端测试
+E2E test = 端到端测试
+test coverage = 测试覆盖率
+monitoring = 监控
+logging = 日志记录
+observability = 可观测性
+tracing = 链路追踪
+health check = 健康检查
+
+# ---- Docker / Cloud ------------------------------------------------------------------
+Docker = Docker
+container = 容器
+containerisation = 容器化
+containerization = 容器化
+Dockerfile = Dockerfile
+container image = 容器镜像
+Linux = Linux
+Ubuntu = Ubuntu
+Azure = Azure
+AWS = AWS
+Azure Container Apps = Azure Container Apps
+Container Apps = Container Apps
+Azure Functions = Azure Functions
+Service Bus = Azure Service Bus
+Azure Service Bus = Azure Service Bus
+AWS Lambda = AWS Lambda
+S3 = Amazon S3
+Bedrock = Amazon Bedrock
+API Gateway = API Gateway
+cloud-native = 云原生
+serverless = Serverless（无服务器架构）
+
+# ---- Microsoft -----------------------------------------------------------------------
+Power Automate = Power Automate
+Power Platform = Power Platform
+Office Scripts = Office Scripts
+SharePoint = SharePoint
+DLP = DLP（数据丢失防护策略）
+data loss prevention = 数据丢失防护
+DLP policy = DLP 策略
+connector = 连接器
+custom connector = 自定义连接器
+premium connector = Premium Connector
+Microsoft 365 = Microsoft 365
+
+# ---- 建筑行业（BuildPass 语境）----------------------------------------------------
+SWMS = SWMS（安全工作方法说明）
+site diary = 现场日志
+head contractor = 总承包商
+subcontractor = 分包商
+subcontractors = 分包商
+defect = 缺陷项
+RFI = RFI（信息请求）
+live site = 在施工地
+site manager = 现场经理
+sign-on = 现场签到
+induction = 入场培训
+takeoff = 工程量提取
+estimating = 估价
+progress claim = 进度款申报
+variation = 工程变更
+system of record = 记录系统（单一事实来源）
+
+# ==== ASR 听错 -> 规范写法（提示给纠错模型，结合上下文采用）============================
+stake holder -> stakeholder
+stake holders -> stakeholders
+steak holder -> stakeholder
+steak holders -> stakeholders
+postgress -> PostgreSQL
+post grass -> PostgreSQL
+post gress -> PostgreSQL
+postgre sequel -> PostgreSQL
+my sequel -> MySQL
+rag -> RAG
+rack -> RAG
+m c p -> MCP
+mcp -> MCP
+o auth -> OAuth
+web hook -> webhook
+web hooks -> webhooks
+power automate -> Power Automate
+office script -> Office Scripts
+office scripts -> Office Scripts
+service bus -> Service Bus
+container app -> Container Apps
+document intelligence -> Document Intelligence
+share point -> SharePoint
+human in the loop -> human-in-the-loop
+e r p -> ERP
+s k u -> SKU
+skew -> SKU
+e a n -> EAN
+i d p -> IDP
+swims -> SWMS
+sums -> SWMS
+clod -> Claude
+cloud code -> Claude Code
+clod code -> Claude Code
+chat gpt -> ChatGPT
+quen -> Qwen
+olama -> Ollama
+lang chain -> LangChain
+ai gentic -> agentic
+a genetic -> agentic
+re ranking -> reranking
+re ranker -> reranker
+i dem potent -> idempotent
+idem potency -> idempotency

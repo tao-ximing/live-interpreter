@@ -22,17 +22,19 @@ import re
 import threading
 from dataclasses import dataclass
 
-import requests
-
 from .background import Background
 from .config import TranslatorConfig
 from .glossary import Glossary
-from .translator import _is_dedicated_mt, _strip_think, detect_lang
+from .lang import detect_lang
+from .llm import LocalLlm, strip_think
 
 BACKGROUND_CHARS = 1500  # domain context is worth a lot; keep it bounded
 # Fillers are removed in code — small models keep them despite instructions,
 # and a regex is deterministic where the model is not.
 _FILLER_RE = re.compile(r"(?<![\w-])(?:um+|uh+|erm+|hmm+|uh-huh)(?![\w-])[,.]?\s*", re.I)
+
+# Longest useful speculative request: by then a newer partial has replaced it.
+SPEC_TIMEOUT_S = 10.0
 
 OTHER = "OTHER"
 ME = "ME"
@@ -93,41 +95,19 @@ class DialogueInterpreter:
         # often it happens; a merge queue is worth building when it is often.
         self._last_t: float | None = None
         self.out_of_order = 0
-        self._session = requests.Session()
+        self._llm = LocalLlm(cfg.model)
+        self._spec_llm = LocalLlm(cfg.spec_model) if cfg.spec_model else self._llm
         self._glossary = Glossary()
         # Same hot-reloaded background.txt the assistant reads: knowing the
         # meeting is about construction is what makes "live site" a 工地,
         # not a production server.
         self._background = Background(max_chars=BACKGROUND_CHARS)
 
-    # -- backend housekeeping (same contract as OllamaTranslator) ---------------
-
-    def ping(self) -> bool:
-        try:
-            return self._session.get(f"{self._cfg.base_url}/api/tags", timeout=3).ok
-        except requests.RequestException:
-            return False
-
-    def has_model(self) -> bool:
-        try:
-            r = self._session.get(f"{self._cfg.base_url}/api/tags", timeout=3)
-            names = [m["name"] for m in r.json().get("models", [])]
-            wanted = self._cfg.model
-            return any(n == wanted or n.startswith(wanted + ":") for n in names)
-        except requests.RequestException:
-            return False
-
     def warm_up(self) -> None:
         """Load the model(s) into memory so the first segment isn't slow."""
-        for model in filter(None, {self._cfg.model, self._cfg.spec_model}):
-            try:
-                self._session.post(
-                    f"{self._cfg.base_url}/api/generate",
-                    json={"model": model, "keep_alive": self._cfg.keep_alive},
-                    timeout=120,
-                )
-            except requests.RequestException:
-                pass  # cold start will just be slower; not fatal
+        self._llm.warm_up()
+        if self._spec_llm is not self._llm:
+            self._spec_llm.warm_up()
 
     # -- interpretation -----------------------------------------------------------
 
@@ -140,10 +120,9 @@ class DialogueInterpreter:
         out-of-order counter.
         """
         target_lang = "en" if detect_lang(raw) == "zh" else "zh"
-        model = self._cfg.model
-        if _is_dedicated_mt(model):
+        if _is_dedicated_mt(self._llm.model):
             # MT-only models can't do JSON or context-aware correction.
-            translation = self._mt_translate(raw, target_lang)
+            translation = self._mt_translate(raw, target_lang, self._llm)
             with self._lock:
                 self._note_order(t_final)
                 self._record(speaker, raw)
@@ -155,7 +134,9 @@ class DialogueInterpreter:
                 {"role": "system", "content": _SYSTEM_PROMPT},
                 {"role": "user", "content": self._user_prompt(raw, speaker, target_lang)},
             ]
-            content = self._post(model, messages, json_mode=True)
+            content = self._post(
+                self._llm, messages, final_tokens(raw), self._cfg.timeout_s, json_mode=True
+            )
             corrected, translation = _parse(content, raw)
             if detect_lang(corrected) == target_lang != detect_lang(translation):
                 # Small models sometimes fill the two fields the wrong way
@@ -178,12 +159,15 @@ class DialogueInterpreter:
         speculative calls never delay a finalized turn.
         """
         target_lang = "en" if detect_lang(text) == "zh" else "zh"
-        model = self._cfg.spec_model or self._cfg.model
-        if _is_dedicated_mt(model):
-            return self._mt_translate(text, target_lang, model)
+        if _is_dedicated_mt(self._spec_llm.model):
+            return self._mt_translate(text, target_lang, self._spec_llm, SPEC_TIMEOUT_S)
         with self._lock:
             context = self._background_block() + self._context_block()
         target = "English" if target_lang == "en" else "Chinese"
+        aliases = self._glossary.alias_matches(text)
+        if aliases:
+            ref = "; ".join(f'"{h}" means "{c}"' for h, c in aliases.items())
+            context += f"Likely ASR mishearings: {ref}\n"
         prompt = (
             f"{context}"
             f"Newest utterance ([{speaker}], raw ASR, UNFINISHED — translate only "
@@ -195,14 +179,25 @@ class DialogueInterpreter:
             {"role": "system", "content": _SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
         ]
-        return _strip_think(self._post(model, messages, json_mode=False))
+        return self._post(self._spec_llm, messages, plain_tokens(text), SPEC_TIMEOUT_S)
 
     # -- internals ----------------------------------------------------------------
 
     def _user_prompt(self, raw: str, speaker: str, target_lang: str) -> str:
         target = "English" if target_lang == "en" else "Chinese"
         parts = [self._background_block(), self._context_block()]
-        terms = self._glossary.matches(raw)
+        aliases = self._glossary.alias_matches(raw)
+        if aliases:
+            ref = "; ".join(f'"{h}" -> "{c}"' for h, c in aliases.items())
+            parts.append(
+                "Known ASR mishearings in this domain. Apply to \"corrected\" "
+                "ONLY where the heard form makes no sense in context; if it "
+                "does make sense (a server rack is a rack), leave the sentence "
+                f"exactly as it is — never drop other words: {ref}\n"
+            )
+        # Match glossary terms against the canonical forms too, so a segment
+        # heard as "steak holders" still gets the "stakeholders" translation.
+        terms = self._glossary.matches(" ".join([raw, *aliases.values()]))
         if terms:
             ref = "; ".join(f"{s} -> {d}" for s, d in terms.items())
             parts.append(f"Glossary (must follow in the translation): {ref}\n")
@@ -211,7 +206,7 @@ class DialogueInterpreter:
         return "".join(parts)
 
     def _background_block(self) -> str:
-        """Meeting background first: a constant prefix Ollama can cache."""
+        """Meeting background first: a constant prefix llama-server can cache."""
         background = self._background.text()
         if not background:
             return ""
@@ -238,39 +233,51 @@ class DialogueInterpreter:
             history = history[1:]
         self._history = history
 
-    def _mt_translate(self, text: str, target_lang: str, model: str | None = None) -> str:
+    def _mt_translate(
+        self, text: str, target_lang: str, llm: LocalLlm, timeout_s: float | None = None
+    ) -> str:
         target_cn = "中文" if target_lang == "zh" else "英文"
         prompt = f"将以下文本翻译为{target_cn}，注意只需要输出翻译后的结果，不要额外解释：\n{text}"
         terms = self._glossary.matches(text)
         if terms:
             ref = "\n".join(f"{s} 翻译成 {d}" for s, d in terms.items())
             prompt = f"参考下面的翻译：\n{ref}\n\n{prompt}"
-        return _strip_think(
-            self._post(model or self._cfg.model, [{"role": "user", "content": prompt}], False)
+        return self._post(
+            llm, [{"role": "user", "content": prompt}], plain_tokens(text),
+            timeout_s or self._cfg.timeout_s,
         )
 
-    def _post(self, model: str, messages: list[dict], json_mode: bool) -> str:
-        body = {
-            "model": model,
-            "messages": messages,
-            "stream": False,
-            "think": False,
-            "keep_alive": self._cfg.keep_alive,
-            "options": {"temperature": self._cfg.temperature},
-        }
-        if json_mode:
-            body["format"] = "json"  # decoder-level constraint, not a polite request
-        r = self._session.post(
-            f"{self._cfg.base_url}/api/chat", json=body, timeout=self._cfg.timeout_s
+    def _post(
+        self, llm: LocalLlm, messages: list[dict], max_tokens: int, timeout_s: float,
+        json_mode: bool = False,
+    ) -> str:
+        return llm.chat(
+            messages, max_tokens=max_tokens, temperature=self._cfg.temperature,
+            timeout_s=timeout_s, json_mode=json_mode,
         )
-        r.raise_for_status()
-        return r.json()["message"]["content"].strip()
+
+
+def plain_tokens(text: str) -> int:
+    """Output cap for a bare translation: far above any real one (at most about
+    a token per character), low enough to stop a repetition loop quickly."""
+    return 128 + len(text)
+
+
+def final_tokens(text: str) -> int:
+    """Output cap for the JSON answer: the corrected source plus its translation."""
+    return 2 * plain_tokens(text)
+
+
+def _is_dedicated_mt(model: str) -> bool:
+    """Translation-specialized models that need their own prompt format."""
+    name = model.lower()
+    return "hunyuan-mt" in name or "hy-mt" in name
 
 
 def _parse(content: str, raw: str) -> tuple[str, str]:
     """(corrected, translation) from the model's JSON; degrade gracefully."""
     try:
-        obj = json.loads(_strip_think(content))
+        obj = json.loads(strip_think(content))
         corrected = str(obj.get("corrected", "")).strip() or raw
         translation = str(obj.get("translation", "")).strip()
         if translation:
@@ -278,4 +285,4 @@ def _parse(content: str, raw: str) -> tuple[str, str]:
     except (json.JSONDecodeError, AttributeError, TypeError):
         pass
     # Not JSON (or empty translation): treat the whole output as translation.
-    return raw, _strip_think(content)
+    return raw, strip_think(content)

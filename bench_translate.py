@@ -1,18 +1,18 @@
-"""Compare translation models (en->zh) side by side via Ollama.
+"""Compare translation models (en->zh) side by side, through the app's interpreter.
 
-Usage: .venv\\Scripts\\python bench_translate.py [model1] [model2] ...
-Defaults to comparing qwen3:8b against any installed hunyuan/HY-MT model.
+Usage: .venv\\Scripts\\python bench_translate.py [key1] [key2] ...
+Keys are registry keys; defaults to every installed model in config.LLM_MODELS.
 """
 import dataclasses
 import sys
 import time
 
-import requests
-
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from interpreter.config import TranslatorConfig
-from interpreter.translator import OllamaTranslator
+from interpreter import owned_procs
+from interpreter.bootstrap import llm_problem
+from interpreter.config import LLM_MODELS, TranslatorConfig
+from interpreter.dialogue import OTHER, DialogueInterpreter
 
 # Mix of casual speech, tech jargon / new terms, idioms, and ASR-style
 # unpunctuated run-on text — the real diet of this pipeline.
@@ -42,36 +42,29 @@ SENTENCES = [
 ]
 
 
-def installed_models() -> list[str]:
-    r = requests.get("http://127.0.0.1:11434/api/tags", timeout=5)
-    return [m["name"] for m in r.json().get("models", [])]
-
-
 def main() -> None:
-    if len(sys.argv) > 1:
-        models = sys.argv[1:]
-    else:
-        available = installed_models()
-        models = sorted(m for m in available if "qwen3" in m)
-        models += sorted(m for m in available if "hunyuan" in m.lower() or "hy-mt" in m.lower())
+    models = sys.argv[1:] or [key for key in LLM_MODELS if llm_problem(key) is None]
     if not models:
         print("no models to compare; pass names as arguments")
         return
 
-    # Model-major order: avoids swapping models in and out of VRAM per sentence.
+    # One model at a time: its server is stopped before the next one loads.
     results: dict[str, list[tuple[str, float]]] = {}
     for name in models:
-        tr = OllamaTranslator(
+        owned_procs.allow_start()
+        tr = DialogueInterpreter(
             dataclasses.replace(TranslatorConfig(), model=name, timeout_s=180)
         )
+        tr.warm_up()
         results[name] = []
         for sentence in SENTENCES:
             t0 = time.monotonic()
             try:
-                out = tr.translate(sentence, target_lang="zh")
+                out = tr.interpret(sentence, OTHER).translation
             except Exception as e:  # noqa: BLE001
                 out = f"<failed: {e}>"
             results[name].append((out, time.monotonic() - t0))
+        owned_procs.stop_owned()
 
     for i, sentence in enumerate(SENTENCES):
         print(f"\n[en] {sentence}")

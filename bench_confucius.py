@@ -243,7 +243,7 @@ def main() -> None:
     p.add_argument("--skip-llm", action="store_true")
     p.add_argument("--skip-confucius", action="store_true", help="Parakeet lanes only (no llama-server)")
     p.add_argument("--parakeet-engine", default="parakeet-semi",
-                   help="EN_ASR_MODELS key for the Parakeet lanes (e.g. parakeet-semi-fp32)")
+                   help="EN_ASR_MODELS key for the Parakeet lanes")
     p.add_argument("--tag", default="", help="suffix for the results file name")
     args = p.parse_args()
     global PARAKEET_KEY
@@ -261,9 +261,9 @@ def main() -> None:
 
     corrector = None
     if not args.skip_llm:
-        from interpreter.bootstrap import ensure_ollama
-        if not ensure_ollama():
-            raise SystemExit("Ollama not reachable")
+        from interpreter.bootstrap import llm_problem
+        if problem := llm_problem(TranslatorConfig().model):
+            raise SystemExit(problem)
         corrector = Corrector()
 
     proc = None if args.skip_confucius else start_server(args.quant)

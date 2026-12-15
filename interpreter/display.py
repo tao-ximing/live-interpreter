@@ -66,6 +66,17 @@ class ConsoleDisplay:
             print(f"     ({latency_s:.1f}s)")
             sys.stdout.flush()
 
+    def answer(self, reply) -> None:
+        """Interview mode: the complete answer to the other side's question (console shows finals only)."""
+        with self._lock:
+            self._clear_partial()
+            print(f"  🎯 Q: {reply.question}")
+            print(f"     {reply.answer}")
+            if reply.notes:
+                print(f"     ⚠ {reply.notes}")
+            print(f"     ({reply.model} · first word {reply.ttft:.1f}s · done {reply.seconds:.1f}s)")
+            sys.stdout.flush()
+
     def info(self, msg: str) -> None:
         with self._lock:
             self._clear_partial()

@@ -13,62 +13,60 @@ Fully local. No cloud APIs, no WSL, no PyTorch, zero compilation on Windows.
 ```
 System audio (speaker loopback, PyAudioWPatch, auto-gain)
    → ASR: Confucius4-R2T2 finals (llama.cpp, GPU) + sherpa-onnx streaming preview (dual-engine, see below)
-   → Translation (Ollama, local GPU/CPU, glossary-aware, fixes ASR errors)
+   → Translation (local LLM on llama-server, glossary-aware, fixes ASR errors)
    → Bilingual TTS (sherpa-onnx kokoro-multi-lang-v1_1) → speakers
 ```
 
-- **Currently focused on EN → ZH** (auto / ZH → EN modes are parked; the code
-  remains in comments in `config.py` / `gui.py`).
-- **Switchable ASR models** (GUI "识别" dropdown). Benchmarked on real YouTube
-  clips (`bench_asr.py`, pseudo-reference = offline Parakeet-TDT-0.6B-v3):
+- **English → Chinese.** The other side is always taken to speak English (the
+  ZH → EN and auto-direction modes were removed on 2026-12-15). Your own mic
+  lane still detects its language per sentence: say it in Chinese and it is
+  translated into English.
+- **Switchable ASR models** (GUI settings, "识别对方"). Benchmarked on real YouTube
+  clips (`bench_asr.py`, removed 2026-12-15, see git history; pseudo-reference = offline Parakeet-TDT-0.6B-v3):
 
   | Model | Avg WER on real clips | Caption update interval | Role |
   |---|---|---|---|
   | confucius | **best of every engine on human-truth speech**: 9.4% WER on 320 ESB meeting/call/podcast/read utterances vs 12.1% for the parakeet-semi lane (see the shoot-out below); punctuated, cased, numerals | ~0.5s append-only partials, ~0.2s per final | **Default** finals engine for both lanes since 2026-09-26. Youdao Confucius4-R2T2 (2B, Q8_0 GGUF) through an auto-started llama-server; needs an NVIDIA GPU (~2.5GB VRAM) |
+  | cohere-2b | Cohere Transcribe 2 (2B, Q8_0): 7.8% WER on the same 320 ESB utterances vs 9.6% for Confucius in the 2026-12-15 rerun (meetings 7.9% vs 13.1%); keeps disfluencies and backchannels Confucius drops; no output on non-speech | partials re-decode the window, ~0.3s per 18s window | **Optional** for either lane. transcribe.cpp (Vulkan) in its own worker process, ended on Stop; registry key `cohere-transcribe-2.0-q8_0-gguf`. See `docs/experiments/2026-12-15-new-models.md` |
   | parakeet-semi | best of the CPU engines (LibriSpeech 0%/2.1%; heavy accents ~4x better than any streaming engine) | ~850ms whole-sentence revisions | CPU fallback finals engine (no GPU needed); RTF ≈0.4 |
-  | whisper-semi | same tier as parakeet-semi; best names ("Mikhail Fedorov") + digits ("35") + cleans disfluencies | ~5-7s revisions | faster-whisper large-v3-turbo int8. **CPU RTF 0.8-1.3 — can't hold real-time**; also hallucinates ("Thank you.") on music/silence. Kept for comparison |
-  | nemotron3.5-1120ms | **≈23% (best streaming on news / keynote / podcast)** | ~1.3s | Streaming alternative; native punctuation + casing, 5x lower CPU |
-  | nemo-1040ms | ≈28%; **still best on heavy accents** | ~1.2s | Use for accented speakers |
-  | nemotron3.5-320ms | ≈31% | ~500ms | Low-latency compromise |
   | nemo-80ms | ≈37% | **~330ms** | Word-by-word feel |
-  | nemo-480ms | ≈39% | ~700ms | Middle ground (poor with music) |
-  | zipformer-2023 | ≈41% (worst on real audio) | ~360ms | Only strong on LibriSpeech-style read speech |
 
-  Notes: nemotron3.5 is multilingual — heavy accents can trigger language
-  confusion (foreign-script fragments). Its 80ms/160ms tiers were dropped:
-  RTF 0.4–0.9 on CPU *and* the worst accuracy (small chunks lose both ways).
-  The 560ms tier (≈28%, punctuated) is a decent single-engine compromise.
+  Removed on 2026-12-15, all measured worse (their code is in git history):
+  nemotron3.5 320/560/1120ms (≈23–31%), nemo-480/1040ms (≈28–39%),
+  zipformer-2023 (≈41%), whisper-semi (can't hold real time on the CPU,
+  hallucinates on silence), Parakeet fp32 (no fix for int8's empty outputs),
+  and the zh/en bilingual paraformer.
 
 - **Dual-engine ASR (on by default)**: a fast *preview* engine (nemo-80ms,
   ~240ms word-by-word updates) drives only the gray live-caption line, while
   the *final* engine (confucius) produces the accurate, punctuated segments
   that feed translation. No single streaming model is both fast and
-  accurate — the pair gets you both. The GUI "预览" dropdown switches or
+  accurate — the pair gets you both. The GUI setting "实时预览" switches or
   disables the preview engine.
 
-- **Switchable translation models** (GUI "翻译" dropdown lists everything
-  installed in Ollama; compare with `bench_translate.py`, which includes
+- **Switchable translation models** (GUI setting "翻译模型" lists the
+  installed models from `config.LLM_MODELS`; compare with `bench_translate.py`, which includes
   noisy ASR-style inputs). Verdicts from our bench:
 
   | Model | Size | Role |
   |---|---|---|
-  | qwen3:4b-instruct | 2.5G | **Default**: best quality/speed/size balance; fixes ASR errors (clod→Claude) |
-  | qwen3:14b | 9.3G | Highest quality (numbers, names, terms all correct) if you have the VRAM |
-  | kaelri/hy-mt2:1.8b-q8_0 | 2.0G | Translation-specialized (Tencent Hy-MT2); best pick for low-RAM machines |
-  | qwen3:8b | 5.2G | Unreliable numbers ("four billion" mistranslated twice) — not recommended |
-  | demonbyron/HY-MT1.5-7B | 4.6G | Previous-gen MT model, superseded by 4b-instruct / Hy-MT2 |
+  | qwen3-4b-instruct-gguf | 2.5G | **Default**: best quality/speed/size balance; fixes ASR errors (clod→Claude) |
+  | qwen3-14b-gguf | 9.3G | Highest quality (numbers, names, terms all correct) if you have the VRAM |
+  | hy-mt2-1.8b-gguf | 1.9G | Translation-specialized (Tencent Hy-MT2); best pick for low-RAM machines |
+  | qwen3-8b-gguf | 5.2G | Unreliable numbers ("four billion" mistranslated twice) — not recommended |
+  | hy-mt1.5-7b-gguf | 4.6G | Previous-gen MT model, superseded by 4b-instruct / Hy-MT2 |
 
   Hunyuan/HY-MT models automatically get their official translation prompt and
-  terminology-intervention format (detected by model name in `translator.py`).
-  Warning: the HY-MT1.5-**1.8B** GGUFs produce corrupted output under Ollama
-  (template echo / hallucination) — use Hy-MT2 for a small MT model.
+  terminology-intervention format (detected by model name in `dialogue.py`).
+  Warning: the HY-MT1.5-**1.8B** GGUFs produced corrupted output when tested under
+  Ollama (template echo / hallucination) — use Hy-MT2 for a small MT model.
 
 - **Speculative translation** (inspired by GPT-Live's speculative/authoritative
   dual view): while a sentence is still being spoken, the growing partial is
   provisionally translated and shown as a dim blue line that revises in place;
   the authoritative translation replaces it once the segment finalizes. Set
   `TranslatorConfig.spec_model` to a smaller model (e.g.
-  `kaelri/hy-mt2:1.8b-q8_0`) for a two-tier draft+final setup. The model is
+  `hy-mt2-1.8b-gguf`) for a two-tier draft+final setup. The model is
   pre-warmed at session start, so the first segment translates fast.
 
 - **Meeting assistant (on by default)**: built for non-native speakers who
@@ -87,30 +85,17 @@ System audio (speaker loopback, PyAudioWPatch, auto-gain)
   - **【无需回应】 (no reply needed)** — when the speaker is just stating
     facts or clearly addressing someone else.
 
-  **QA bank** (GUI "题库" button / `qa_bank.md` in the repo root,
-  gitignored): write anticipated questions and your prepared answers ahead
-  of time (`### N. Title` + `**问法：**` variants + answer; `**↳ ...**` for
-  follow-ups). Each heard question first goes through a lightweight matcher
-  (single-id output, ~0.15s): on a hit the panel shows your prepared answer
-  verbatim; no hit means no forcing — it falls back to the generated
-  intent + keyword hints above. Terse follow-ups ("Another example?")
-  resolve via context and the last match. Measured on a 90-entry bank:
-  26/27 mains exact, 0 wrong-group, 9/9 follow-up chains. Hot-reloaded, so
-  you can add entries mid-meeting.
-
   **Speculative hints** (same idea as speculative translation): while the
   question is still being asked, the growing partial transcript is already
   being analyzed — a dim italic provisional hint revises in place, so the
   directions are usually on screen by the time the speaker stops talking;
-  the authoritative analysis replaces it 2-4s later. QA-bank matching runs
-  in the speculative path too: a mid-question hit puts the prepared answer
-  up early.
+  the authoritative analysis replaces it 2-4s later.
 
-  Fill in the toolbar "称呼" field with the name colleagues call you (e.g.
+  Fill in "别人怎么称呼你" in the settings with the name colleagues call you (e.g.
   `Ximing`) so the assistant can tell a question aimed at *you* apart from
   one aimed at someone else.
 
-  **Background file** (GUI "背景" button / `background.txt` in the repo
+  **Background file** (GUI settings "背景资料" button / `background.txt` in the repo
   root): before the meeting — or at any point during it — jot down the
   agenda, who's who, project state, and what you want out of this meeting.
   Saved edits apply from the next analyzed segment (same hot-reload
@@ -122,24 +107,34 @@ System audio (speaker loopback, PyAudioWPatch, auto-gain)
   When the LLM falls behind the meeting, pending
   segments are coalesced into one analysis, so it always tracks the live
   discussion. Reuses the translation model by default (no extra VRAM);
-  point `AssistantConfig.model` at a stronger model (e.g. `qwen3:14b`) for
-  sharper intent reading. Untick "会议助手" for pure interpreting;
+  point `AssistantConfig.model` at a stronger model (e.g. `qwen3-14b-gguf`) for
+  sharper intent reading. Switch off the "会议助手" chip in the header for pure interpreting;
   `--no-assist` in the console version.
 
-- **Own-microphone lane (on by default)**: the window is three columns —
-  left = the other side (system audio), middle = *me* (microphone), right =
-  the meeting assistant. Your own speech goes through its own ASR instance;
-  the corrected English plus its translation land in the middle pane, so
+- **Own-microphone lane (on by default)**: your lines join the other side's in
+  one timeline, in the order spoken, indented and in violet. Your own speech
+  goes through its own ASR instance; the corrected English plus its
+  translation appear there, so
   you can glance at it to check you actually said what you meant. It is also written into the assistant's context tagged `[我]`, so
   when the other side speaks next the assistant reads it as a follow-up to
-  *your* answer rather than a fresh question. The second toolbar row picks
+  *your* answer rather than a fresh question. The settings window picks
   the mic device and its ASR model (default confucius: it shares the one
   llama-server with the other side's lane, and only one side talks at a
   time, so the second instance is nearly free; pick parakeet-semi on a
   machine without a GPU). The mic is muted while TTS plays
   so your own synthetic voice is never transcribed. **Wear a headset**: an
   open mic also hears the speakers and would duplicate the other side into
-  the *me* pane. Console: `--no-mic` / `--mic-device N`.
+  your own lines. Console: `--no-mic` / `--mic-device N`.
+
+- **Speak for me (替我说)** was built and dropped: sentence-level delay of ~1.6 s
+  after every sentence, and ~4% of sentences in the wrong voice. See
+  `docs/experiments/2026-12-15-speak-for-me.md`.
+
+- **Speech check**: a finals engine decodes an utterance only once Silero VAD
+  v5 (2.3 MB, CPU) has heard a voice in it. Without it Confucius turns
+  breathing, typing and hiss into invented sentences ("The first two were the
+  first two to be released."). It costs the shortest backchannels: 6 of 320
+  human clips, all 0.6–1.8 s.
 
 - **Meeting log**: every session writes `logs/meeting-<start time>.log` —
   both lanes' finals, each translation (with the corrected source when the
@@ -159,7 +154,7 @@ System audio (speaker loopback, PyAudioWPatch, auto-gain)
   ```
 
   One inference per finalized utterance returns both the **corrected
-  source** and the **translation** as strict JSON (Ollama `format: json`
+  source** and the **translation** as strict JSON (llama-server's JSON mode
   constrains the decoder — no regex splitting). What ASR mishears most is
   exactly the proper nouns, acronyms and terms the other side just
   introduced; `swims -> SWMS` above is only recoverable because the
@@ -176,7 +171,7 @@ System audio (speaker loopback, PyAudioWPatch, auto-gain)
   so they fall back to plain translation. The meeting assistant keeps its
   own independent context and prompt.
 
-- **Glossary** (GUI "词表" button / `glossary.txt`): one `source = target`
+- **Glossary** (GUI settings "词表" button / `glossary.txt`): two kinds of line. `term = 译文` forces terminology in translations (rule: keep proper nouns and acronyms in English and let the Chinese gloss them, e.g. `RAG = RAG（检索增强生成）`). `heard -> canonical` (e.g. `steak holder -> stakeholder`, `post grass -> PostgreSQL`, `rack -> RAG`) lists ASR mishearings; matches are handed to the dialogue interpreter's correction step as *likely* fixes for the model to apply in context — never a blind replace, so a server rack stays a rack. This layer is often worth more than the translation table: the usual failure is not that Qwen doesn't know a word, it's that ASR broke it first. Matching is whole-word and case-insensitive (`log` no longer fires inside "technology"); only entries present in the segment are injected. Ships with an FDE / AI-engineering interview glossary (stakeholder comms, discovery, integration, RAG/agents/MCP, cloud, Microsoft, construction terms); deliberately omits generic single words (state / image / table / log) that would get forced into their technical sense. Original notes: one `source = target`
   entry per line; saving takes effect on the next segment, no restart. Spot a
   mistranslated term → add a line. General LLMs get it via prompt injection,
   HY-MT models via their official terminology format. Only entries matched in
@@ -195,9 +190,9 @@ System audio (speaker loopback, PyAudioWPatch, auto-gain)
 
 - **Audio-LLM one-step translation (experimented, archived)**: feeding audio
   slices straight into an omni model. Two rounds of evidence:
-  llama.cpp b10437 (`bench_omni.py`) — audio path broken (Qwen2.5-Omni GGUF
+  llama.cpp b10437 (`bench_omni.py`, in git history) — audio path broken (Qwen2.5-Omni GGUF
   hears fragments, gemma-4-E4B crashes at init); transformers
-  (`bench_omni_torch.py`, Qwen2.5-Omni-3B bf16) — hearing is fine, but 3B
+  (`bench_omni_torch.py`, in git history; Qwen2.5-Omni-3B bf16) — hearing is fine, but 3B
   chat-contaminates transcripts, the refine mode parrots, and latency is a
   hardware-level dealbreaker: 1.5-13s per 15s slice on an RTX 5070 Ti, true
   for any ≤10B omni. Archived for live use; the cascade wins.
@@ -263,9 +258,10 @@ assistant prefill and a 12-token budget; all but the last word of the reply
 are committed (the edge word is often cut mid-way and closed with a spurious
 period). Finals are a fresh whole-utterance decode (~0.2 s on the GPU), the
 same path the numbers above measured; the language is forced through the
-prefill (`language English<asr_text>`). llama-server is started on demand
-(port 8091, `-np 2`: one slot per lane, ~2.5 GB VRAM) and terminated when
-the app exits. Endpointing, the 18 s window cap and the empty-final rescue
+prefill (`language English<asr_text>`). The app starts its own llama-server
+on demand (a random local port, never one it didn't start; `-np 2`: one slot
+per lane, ~2.5 GB VRAM), warms it up with one request before capture starts,
+and ends it on Stop or exit. Endpointing, the 18 s window cap and the empty-final rescue
 cascade are shared with the Parakeet semi-streaming engine.
 
 ## Fresh install (after cloning)
@@ -281,25 +277,32 @@ The script creates `.venv` and installs dependencies, downloads the
 sherpa-onnx ASR/TTS models (~2GB, incl. the parakeet-semi CPU fallback), the
 llama.cpp CUDA build (~0.5GB, into `..\shared\llama.cpp-b11193` when a
 `..\shared` workspace exists, else `libs\llama.cpp`), the Confucius4-R2T2
-Q8_0 GGUF + audio projector (~2.4GB) and the portable Ollama runtime (~1.4GB),
-then pulls the default translation model qwen3:4b-instruct (~2.5GB). Other
+Q8_0 GGUF + audio projector (~2.4GB)
+and the default translation model Qwen3-4B-Instruct (~2.5GB GGUF). Other
 candidate models from the tables above can be downloaded on demand. Machines
-without an NVIDIA GPU: pick `parakeet-semi` in the 识别 dropdown (and for the
-mic lane).
+without an NVIDIA GPU: pick `parakeet-semi` as 识别对方 in the settings (and as 识别我
+for the mic lane).
 
 ## Usage
 
 GUI — the two commands are equivalent (both auto-attach the `.venv`
-dependencies and auto-start Ollama):
+dependencies and start the local models when needed):
 
 ```bat
 run_gui.bat          :: double-click, no console window
 python gui.py        :: bare system python works too
 ```
 
-Dark-themed window: start/stop button, spoken-translation toggle, capture
-device picker. The gray italic line is the live partial; finalized source
-text and the blue translation (with latency tag) appear above it.
+One dark window. The header holds the state and session clock, four
+switches (spoken translation, my microphone, meeting assistant, interview)
+and Start/Stop; devices, models, interview material and your name are in
+设置 (settings), remembered in `config/gui-settings.json`. Below is one
+timeline of both sides: who and when, the source line, and the translation
+in large blue type with its latency; unfinished speech shows at the bottom in
+gray italics. With the assistant or interview mode on, a right-hand panel
+shows the answer outline (it turns amber with "对方在问你" when a question is
+for you) and the assistant's analysis, on two pages. Stop also ends the model
+servers this app started, freeing the GPU; the next start reloads them.
 
 CLI:
 
@@ -308,11 +311,11 @@ run.bat                 :: full mode (subtitles + speech)
 run.bat --no-tts        :: subtitles only (lowest latency, never interrupts)
 run.bat --list-devices  :: list capture/playback devices
 run.bat --capture-device 5 --tts-device 8   :: pick devices manually
-run.bat --model qwen3:14b                   :: switch translation model
+run.bat --model qwen3-14b-gguf              :: switch translation model
 ```
 
-The first segment is slower (Ollama cold-loads the model into VRAM);
-afterwards expect a translation ~1–2s after each sentence ends.
+The translation model loads in the background after start (a few seconds);
+after that, expect a translation ~1–2s after each sentence ends.
 
 ## Layout
 
@@ -320,13 +323,10 @@ afterwards expect a translation ~1–2s after each sentence ends.
 gui.py             Tkinter GUI (no extra dependencies)
 app.py             CLI entry point
 interpreter/       modules: pipeline / capture / ASR / translation / TTS / display
-models/            ASR + TTS + Ollama models (all project-local, fully portable)
-libs/ollama/       portable Ollama (no registry writes, no system service)
-libs/llama.cpp/    llama-server for Confucius4-R2T2 (or ..\shared\llama.cpp-b<N>)
+models/            ASR, TTS and LLM models (when there is no shared model store)
+libs/llama.cpp/    llama-server for Confucius4-R2T2 and the local LLM (or ..\shared\llama.cpp-b<N>)
 selftest.py        offline self-test (ASR on bundled wavs + TTS synthesis)
-bench_asr.py       streaming-ASR shootout (real clips in testclips/ + LibriSpeech)
-bench_translate.py translation shootout (installed qwen/hunyuan models auto-enter)
-bench_nmt.py       legacy NMT baseline (opus-mt / NLLB — spoiler: unusable)
+bench_translate.py translation shootout (every installed model in config.LLM_MODELS)
 make_refs.py       pseudo-references for testclips/ via offline Parakeet
 testclips/         real YouTube test audio (fetched with yt-dlp, 16k mono)
 ```

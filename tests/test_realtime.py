@@ -1,7 +1,7 @@
 """Regression tests for the real-time policies of the pipeline: capture queue
 overflow and seq gaps, ASR reset across a gap, TTS newest-wins + expiry, mic
 mute timing, segment ids, dialogue order counting and session isolation.
-Everything runs on fakes: no audio device, no model, no Ollama."""
+Everything runs on fakes: no audio device, no model, no server."""
 import dataclasses
 import queue
 import sys
@@ -20,7 +20,7 @@ from interpreter.audio_capture import AudioChunk, ChunkQueue  # noqa: E402
 from interpreter.config import AppConfig, TranslatorConfig  # noqa: E402
 from interpreter.dialogue import ME, OTHER, DialogueInterpreter  # noqa: E402
 
-CFG = AppConfig(meeting_log_dir="", enable_assistant=False)
+CFG = AppConfig(meeting_log_dir="", enable_assistant=False, enable_interview=False)
 
 
 # -- capture queue ------------------------------------------------------------
@@ -108,7 +108,7 @@ def test_asr_lane_resets_on_gap_and_numbers_segments():
         on_partial=partials.append,
     )
     p._asr, p._fast_asr, p._aec = FakeAsr(), FakeAsr(), None
-    p._segments, p._assist_q = queue.Queue(maxsize=16), None
+    p._segments, p._assist_q, p._interview_q = queue.Queue(maxsize=16), None, None
     p._spec_text = "half a sent"
     p._capture = FakeCapture([_chunk(0), _chunk(1), _chunk(5), _chunk(6)], sess)
     p._run(sess, p._asr_loop)
@@ -218,6 +218,7 @@ def _run_tts(monkeypatch, cfg, items, synth_s=0.0):
     p._session = sess
     p._speech = queue.Queue(maxsize=8)
     p._capture, p._mic, p._aec = _cap, _mic, None
+    p._capture_hold = pl.Hold(_cap.suppress)  # start() builds it with the capture
     for it in items:
         p._speech.put(it)
     th = threading.Thread(target=p._run, args=(sess, p._tts_worker))
@@ -288,7 +289,7 @@ def test_stale_session_callbacks_are_dropped(monkeypatch):
 
 def test_dialogue_counts_out_of_order_turns():
     interp = DialogueInterpreter(TranslatorConfig())
-    interp._post = lambda model, messages, json_mode: '{"corrected": "fine", "translation": "好"}'
+    interp._post = lambda *args, **kwargs: '{"corrected": "fine", "translation": "好"}'
     interp.interpret("fine one", OTHER, t_final=10.0)
     interp.interpret("fine two", ME, t_final=12.0)
     assert interp.out_of_order == 0
@@ -298,3 +299,17 @@ def test_dialogue_counts_out_of_order_turns():
     assert interp.out_of_order == 1
     interp.interpret("no time", ME)  # callers without timing never count
     assert interp.out_of_order == 1
+
+
+def test_hold_pauses_until_the_last_holder_lets_go():
+    event = threading.Event()
+    hold = pl.Hold(event)
+    hold.acquire()
+    hold.acquire()
+    hold.release()   # one player done, another still playing
+    assert event.is_set()
+    hold.release()
+    assert not event.is_set()
+    hold.release()   # an extra release never goes negative
+    hold.acquire()
+    assert event.is_set()

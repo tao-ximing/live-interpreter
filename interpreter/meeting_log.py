@@ -8,11 +8,14 @@ lines are appended to logs/meeting-<start>.log, one event per line:
     # live-interpreter 2026-09-26 22:00:51  finals=confucius mic=confucius translator=qwen3:4b-instruct
     [22:01:05 +00:14] 对方<TAB>To help Ukraine win the war, ...
     [22:01:06 +00:15] 对方译<TAB>为了帮助乌克兰...  (1.0s)
-    [22:01:08 +00:17] 助手<TAB>【意图】... 【无需回应】...
+    [22:01:08 +00:17] 助手<TAB>【意图】... 【无需回应】...  (0.5s)
+    [22:01:15 +00:24] 面试<TAB>问: ... | 答: ... | 注: ...  (gemini · 首词 0.8s · 完成 2.1s)
+    [22:01:16 +00:25] 诊断<TAB>对方识别落后 2.4s
     [22:01:20 +00:29] 我<TAB>I think we should ...
     [22:01:21 +00:30] 我译<TAB>我认为...  (0.8s | 纠错: I think we should ...)
 
-Partials and provisional translations are not logged.
+Partials and provisional translations are not logged. 诊断 lines (timings,
+recognition faults) are for review only; the front-end never shows them.
 `AppConfig.meeting_log_dir = ""` disables the log.
 """
 import logging
@@ -124,7 +127,15 @@ def fmt_mic_translation(
 
 
 def fmt_assist(analysis: str, latency: float, is_final: bool) -> Entry:
-    return ("助手", analysis) if is_final else None
+    return ("助手", f"{analysis}  ({latency:.1f}s)") if is_final else None
+
+
+def fmt_answer(reply) -> Entry:
+    """Interview mode: the question, the suggested answer and its Chinese note."""
+    text = f"问: {reply.question} | 答: {reply.answer}"
+    if reply.notes:
+        text += f" | 注: {reply.notes}"
+    return ("面试", f"{text}  ({reply.model} · 首词 {reply.ttft:.1f}s · 完成 {reply.seconds:.1f}s)")
 
 
 def fmt_status(message: str) -> Entry:

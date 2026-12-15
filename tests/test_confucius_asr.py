@@ -78,8 +78,10 @@ def engine(monkeypatch):
 def feed(eng, seconds: float, loud: bool, rate: int = 16000):
     chunk = int(rate * 0.1)
     events = []
-    amp = 0.3 if loud else 0.0
-    for _ in range(int(seconds / 0.1)):
+    for i in range(int(seconds / 0.1)):
+        # Speech rises and falls between syllables; a steady sound is noise
+        # to the endpointer (asr_semi.EnergyGate).
+        amp = (0.3 if i % 3 != 2 else 0.03) if loud else 0.0
         samples = (np.random.default_rng(0).standard_normal(chunk) * amp).astype(np.float32)
         events += eng.accept(samples, rate)
     return events

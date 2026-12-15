@@ -1,4 +1,4 @@
-"""Meeting assistant: intent analysis + reply-keyword hints via local Ollama.
+"""Meeting assistant: intent analysis + reply-keyword hints via the local LLM.
 
 For non-native speakers sitting in English meetings: each finalized ASR
 segment is analyzed together with a rolling window of the recent transcript.
@@ -13,14 +13,11 @@ Two entry points mirror the translator's speculative/authoritative split:
 being spoken; `analyze()` produces the authoritative version once the
 segment finalizes.
 """
-import re
 import threading
-
-import requests
 
 from .background import Background
 from .config import AssistantConfig, TranslatorConfig
-from .qa_bank import QaBank, QaEntry
+from .llm import LocalLlm
 
 _SYSTEM_PROMPT = (
     "你是一位坐在中方参会者身边的英语会议助手。参会者能听懂大部分英语，"
@@ -39,6 +36,9 @@ _SYSTEM_PROMPT = (
     "- 向参会者提问、点他的名、征求他意见、等他表态 → 需要回应。\n"
     "- 陈述信息、闲聊、点名让别人回答、把话头交给另一个被点名的人"
     "（即使句子里顺带提到参会者的名字）→ 无需回应。\n"
+    "- 复述、总结或确认参会者刚说过的内容（“So you're saying…”“Right, so look before you leap.”"
+    "“Good. So you'd isolate the outlier.”）、单纯表示认可、还没说完的半句 → 参会者点头即可，"
+    "无需回应。只有对方明确在等参会者接着说时才算需要回应。\n"
     "例：“Cool, that's me done. Sarah, anything you want to dig into "
     "before we let him ask us stuff?”——下一个说话的是被点名的 Sarah，"
     "参会者只是被顺带提到 → 无需回应。\n"
@@ -75,36 +75,9 @@ _PARTIAL_NOTE = (
     "需要参会者回应，就只输出【意图】。不要输出【无需回应】。"
 )
 
-_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
-
-# -- QA-bank matcher: heard question -> prepared answer -----------------------
-
-_MATCH_SYSTEM_PROMPT = (
-    "你是面试/会议题库匹配器。输入是一份编号题库（每行：编号 | 标题 | 各种"
-    "问法）和刚听到的一段话（ASR 实时转写，可能有识别错误、口头语、不完整）。\n"
-    "先做第一步判断：这段话是在向对面的人提问或提出请求吗？"
-    "如果对方只是在陈述、介绍、说明、闲聊、寒暄——不是问题——直接输出 "
-    "NONE，无论内容和题库多相似，也无论上一次匹配是什么。\n"
-    "是问题时，再判断它是否就是题库中的某一题。允许换措辞、口语化、"
-    "只说了一半，但必须问的是同一件事。题库外的问题输出 NONE——"
-    "宁可不匹配，绝不硬凑。\n"
-    "带小数点的编号（如 5.1）是追问，通常紧跟它的主题（5）之后出现；"
-    "“上一次匹配”仅在这种情况下参考：像 “Another example?”、"
-    "“How did you catch it?” 这类只有几个词的**追问式问题**，"
-    "优先在上一次匹配的题的追问里找。"
-    "一个问题既命中某题的主问法又像它的追问时，输出主题编号。\n"
-    "只输出一个编号（如 5 或 5.1）或 NONE，不要输出任何其他内容。"
-)
-
-_MATCH_ID_RE = re.compile(r"\b(\d+(?:\.\d+)?)\b")
-
-
-def _format_entry(entry: QaEntry) -> str:
-    """Panel block for a matched entry: header line + the prepared answer."""
-    head = f"【题{entry.id}】{entry.title}"
-    if entry.is_followup:
-        head += f" ↳ {entry.questions[0]}"
-    return f"{head}\n{entry.answer}"
+# Intent plus a few hints is 100-200 tokens; more means a repetition loop.
+MAX_TOKENS = 600
+SPEC_TIMEOUT_S = 10.0  # by then a newer partial has replaced this one
 
 
 class MeetingAssistant:
@@ -113,10 +86,8 @@ class MeetingAssistant:
     def __init__(self, cfg: AssistantConfig, translator_cfg: TranslatorConfig):
         self._cfg = cfg
         # Default to the translator's model/endpoint: it is already resident
-        # in Ollama memory, so the assistant adds no extra model load.
-        self._model = cfg.model or translator_cfg.model
-        self._base_url = translator_cfg.base_url
-        self._keep_alive = translator_cfg.keep_alive
+        # in memory, so the assistant adds no extra model load.
+        self._llm = LocalLlm(cfg.model or translator_cfg.model)
         who = (
             _WHO_NAMED.format(name=cfg.user_name) if cfg.user_name else _WHO_ANON
         )
@@ -124,20 +95,10 @@ class MeetingAssistant:
         self._transcript: list[str] = []
         self._lock = threading.Lock()  # transcript is fed from two threads
         self._background = Background()
-        self._qa = QaBank()
-        self._last_match_id = ""  # follow-up affinity for the matcher
-        self._session = requests.Session()
 
     def warm_up(self) -> None:
         """Pre-load the model if it differs from the (already warm) translator."""
-        try:
-            self._session.post(
-                f"{self._base_url}/api/generate",
-                json={"model": self._model, "keep_alive": self._keep_alive},
-                timeout=120,
-            )
-        except requests.RequestException:
-            pass  # cold start will just be slower; not fatal
+        self._llm.warm_up()
 
     def analyze(self, new_segments: list[str]) -> str:
         """Record new transcript segments and analyze them as one utterance.
@@ -153,14 +114,10 @@ class MeetingAssistant:
             self._record(newest)
         if len(newest) < self._cfg.min_chars:
             return ""
-        entry = self._match_qa(newest, context)
-        if entry is not None:
-            self._last_match_id = entry.group_id
-            return _format_entry(entry)
         parts = self._prompt_parts(context)
         parts.append("最新一段发言：")
         parts.append(newest)
-        return self._chat("\n".join(parts))
+        return self._chat("\n".join(parts), self._cfg.timeout_s)
 
     def analyze_partial(self, text: str) -> str:
         """Early guess for an utterance that is still being spoken.
@@ -170,17 +127,11 @@ class MeetingAssistant:
         """
         with self._lock:
             context = self._transcript[-self._cfg.context_segments:]
-        # The matcher is cheap (single-token-ish output), so partials go
-        # through it too: a confident early match puts the prepared answer
-        # on screen before the question is even finished.
-        entry = self._match_qa(text, context)
-        if entry is not None:
-            return _format_entry(entry)
         parts = self._prompt_parts(context)
         parts.append(_PARTIAL_NOTE)
         parts.append("正在进行、尚未说完的发言：")
         parts.append(text)
-        return self._chat("\n".join(parts))
+        return self._chat("\n".join(parts), SPEC_TIMEOUT_S)
 
     def record_own(self, text: str) -> None:
         """Record the participant's own (microphone) utterance as context.
@@ -210,63 +161,11 @@ class MeetingAssistant:
             parts.extend(f"- {seg}" for seg in context)
         return parts
 
-    def _match_qa(self, heard: str, context: list[str]) -> QaEntry | None:
-        """Match the heard utterance against the QA bank; None = no match.
-
-        Best-effort: a matcher failure (or an id the bank doesn't know) just
-        falls through to the generated-hints path — never raises.
-        """
-        index = self._qa.index_text()
-        if not index or len(heard) < self._cfg.min_chars:
-            return None
-        parts = ["题库：", index, ""]
-        if context:
-            parts.append("最近对话（旧→新）：")
-            parts.extend(f"- {seg}" for seg in context[-4:])
-        # Affinity only helps resolve terse follow-ups ("Another example?");
-        # on longer utterances it just drags statements toward a stale match
-        # (verified: with it a mid-meeting statement matched 5.2, without it
-        # the same input is correctly NONE).
-        if self._last_match_id and len(heard) < 60:
-            parts.append(f"上一次匹配：{self._last_match_id}")
-        parts.append(f"刚听到：{heard}")
-        try:
-            out = self._post(
-                [
-                    {"role": "system", "content": _MATCH_SYSTEM_PROMPT},
-                    {"role": "user", "content": "\n".join(parts)},
-                ],
-                temperature=0.0,
-            )
-        except requests.RequestException:
-            return None
-        if "NONE" in out.upper():
-            return None
-        m = _MATCH_ID_RE.search(out)
-        return self._qa.get(m.group(1)) if m else None
-
-    def _chat(self, user_content: str) -> str:
-        return self._post(
+    def _chat(self, user_content: str, timeout_s: float) -> str:
+        return self._llm.chat(
             [
                 {"role": "system", "content": self._system_prompt},
                 {"role": "user", "content": user_content},
             ],
-            temperature=self._cfg.temperature,
+            max_tokens=MAX_TOKENS, temperature=self._cfg.temperature, timeout_s=timeout_s,
         )
-
-    def _post(self, messages: list[dict], temperature: float) -> str:
-        r = self._session.post(
-            f"{self._base_url}/api/chat",
-            json={
-                "model": self._model,
-                "messages": messages,
-                "stream": False,
-                "think": False,
-                "keep_alive": self._keep_alive,
-                "options": {"temperature": temperature},
-            },
-            timeout=self._cfg.timeout_s,
-        )
-        r.raise_for_status()
-        content = r.json()["message"]["content"].strip()
-        return _THINK_RE.sub("", content).strip()

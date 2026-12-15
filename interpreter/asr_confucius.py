@@ -21,12 +21,17 @@ import wave
 import numpy as np
 import requests
 
+from . import owned_procs
 from .asr_semi import SemiStreamingAsr
-from .bootstrap import ensure_llama_server, model_path
-from .config import AsrConfig
+from .bootstrap import ensure_server, model_path
 
 log = logging.getLogger(__name__)
 
+ASR_CTX = 4096           # an 18 s window is ~500 audio tokens + prefill + output
+ASR_SLOTS = 2            # the two lanes decode side by side
+REQUEST_TIMEOUT_S = 15.0  # a final takes ~0.2 s; anything near this means trouble
+WARM_UP_RATE = 48000     # warm up the resampler at a typical capture rate
+WARM_UP_TIMEOUT_S = 60.0
 MODEL_RATE = 16000
 HOP_MAX_TOKENS = 12      # new tokens per streaming hop
 FINAL_MAX_TOKENS = 400
@@ -89,21 +94,40 @@ class ConfuciusAsr(SemiStreamingAsr):
 
     def _load(self) -> None:
         cfg = self._cfg
-        self._port = cfg.server_port
         self._prefill = f"language {cfg.language or 'English'}{ASR_TAG}"
         self._model = model_path(cfg.model_key)
         self._mmproj = model_path(cfg.mmproj_key) if cfg.mmproj_key else None
-        if not ensure_llama_server(self._model, self._mmproj, self._port):
-            raise RuntimeError(
-                f"llama-server for {cfg.model_key} could not be started on port {self._port} "
-                "(no llama.cpp build found under <workspace>\\shared or the model failed to load)"
-            )
+        self._gen = owned_procs.generation()  # the session this recognizer belongs to
         self._session = requests.Session()
         self._committed = ""
+        self.request_errors = 0  # failed or timed-out requests (each one loses a decode)
+        if not self._connect():
+            raise RuntimeError(
+                f"llama-server for {cfg.model_key} could not be started "
+                "(no llama.cpp build found under <workspace>\\shared, the model failed to load, "
+                "or the session was stopped)"
+            )
+        # The first request pays for loading the resampler and building the
+        # GPU graphs (seconds): do it now, not on the first words of the call.
+        warm = _to_model_rate(np.zeros(WARM_UP_RATE, dtype=np.float32), WARM_UP_RATE)
+        self._request(warm, MODEL_RATE, self._prefill, 1, timeout_s=WARM_UP_TIMEOUT_S)
+
+    def _connect(self) -> bool:
+        """(Re)start our own server for this model; False when it can't run."""
+        self._base = ensure_server(
+            f"asr:{self._model}", lambda: self._model, self._mmproj,
+            ctx=ASR_CTX, parallel=ASR_SLOTS, gen=self._gen,
+        )
+        return self._base is not None
 
     # -- transport ----------------------------------------------------------
 
-    def _request(self, audio: np.ndarray, rate: int, prefill: str, max_tokens: int) -> str:
+    def _request(self, audio: np.ndarray, rate: int, prefill: str, max_tokens: int,
+                 timeout_s: float = REQUEST_TIMEOUT_S) -> str:
+        """The model's output; on failure the prefill itself (nothing new), so
+        the caller keeps what it had. Only a lost connection is retried, once,
+        after restarting the server: a timeout means the server is busy, and
+        sending the same audio again would only queue more work behind it."""
         payload = {
             "messages": [
                 {"role": "user", "content": [
@@ -116,15 +140,18 @@ class ConfuciusAsr(SemiStreamingAsr):
         }
         for attempt in range(2):
             try:
-                r = self._session.post(
-                    f"http://127.0.0.1:{self._port}/v1/chat/completions", json=payload, timeout=60,
-                )
+                r = self._session.post(f"{self._base}/v1/chat/completions", json=payload, timeout=timeout_s)
                 r.raise_for_status()
                 return r.json()["choices"][0]["message"]["content"]
-            except requests.RequestException as e:
-                log.warning("confucius request failed (%s), attempt %d", e, attempt + 1)
-                ensure_llama_server(self._model, self._mmproj, self._port)
-        return prefill  # nothing new; caller keeps what it had
+            except requests.ConnectionError as e:
+                log.warning("confucius connection lost (%s), attempt %d", e, attempt + 1)
+                if attempt == 0 and self._connect():
+                    continue
+            except (requests.RequestException, KeyError, IndexError, ValueError) as e:
+                log.warning("confucius request failed: %s", e)
+            break
+        self.request_errors += 1
+        return prefill
 
     def _decode_samples(self, samples: np.ndarray, rate: int) -> str:
         """Whole-window decode (used by the rescue path and by callers that

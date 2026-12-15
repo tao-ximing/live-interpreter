@@ -3,16 +3,19 @@
 uses:
   asr_confucius: confucius4-r2t2-q8_0-gguf    # default en finals engine (llama-server + mmproj)
   asr_confucius_mmproj: confucius4-r2t2-mmproj-gguf
-  asr_zh_en:    sherpa-paraformer-zh-en
-  asr_en:       sherpa-zipformer-en
+  asr_preview:  sherpa-fast-conformer-en-80ms  # live partial line (nemo-80ms, CPU)
   asr_offline:  sherpa-parakeet-tdt-0.6b     # CPU fallback for the finals lanes
-  asr_whisper:  whisper-large-v3-turbo      # faster-whisper, pulled from HF cache
+  vad:          silero-vad                   # speech check before a finals engine decodes
   tts:          kokoro-multi-lang-v1_1
-  translator:   qwen3-4b-instruct           # ollama; hy-mt2-1.8b on low-memory machines
+  translator:   qwen3-4b-instruct-gguf      # llama-server; also the assistant and interview judge
 
 # Latency variants selectable in the GUI for comparison.
 variants:
-  nemotron:      [sherpa-nemotron-3.5-320ms, sherpa-nemotron-3.5-560ms, sherpa-nemotron-3.5-1120ms]
-  fast_conformer: [sherpa-fast-conformer-en-80ms, sherpa-fast-conformer-en-480ms, sherpa-fast-conformer-en-1040ms]
+  # config.LLM_MODELS
+  translator:    [qwen3-1.7b-gguf, qwen3-8b-gguf, qwen3-14b-gguf, hy-mt1.5-7b-gguf, hy-mt2-1.8b-gguf, hy-mt3-1.8b-gguf]
   # Benchmark-only (bench_confucius.py): Youdao Confucius4-R2T2 via llama-server + mmproj.
   confucius:     [confucius4-r2t2-f16-gguf, confucius4-r2t2-q8_0-gguf, confucius4-r2t2-mmproj-gguf]
+  # transcribe.cpp, 2026-12-15 (docs/experiments/2026-12-15-new-models.md): the 2B is the
+  # EN_ASR_MODELS "cohere-2b" option; Nano is benchmark-only (loops on silence).
+  cohere:        [cohere-transcribe-2.0-q8_0-gguf, cohere-transcribe-2.0-nano-q8_0-gguf]
+  turn:          [sava-f16-gguf]

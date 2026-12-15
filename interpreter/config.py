@@ -5,18 +5,19 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = BASE_DIR / "models"
 
-ASR_MODEL_DIR = MODELS_DIR / "sherpa-onnx-streaming-paraformer-bilingual-zh-en"
-ASR_EN_MODEL_DIR = MODELS_DIR / "sherpa-onnx-streaming-zipformer-en-2023-06-26"
 TTS_MODEL_DIR = MODELS_DIR / "kokoro-multi-lang-v1_1"
 
 
 @dataclass(frozen=True)
 class AsrConfig:
-    kind: str = "paraformer"  # "paraformer" (zh/bilingual) or "zipformer" (en)
-    encoder: str = str(ASR_MODEL_DIR / "encoder.int8.onnx")
-    decoder: str = str(ASR_MODEL_DIR / "decoder.int8.onnx")
-    joiner: str = ""  # zipformer transducer only
-    tokens: str = str(ASR_MODEL_DIR / "tokens.txt")
+    # "nemo_transducer" (sherpa-onnx streaming), "offline_transducer"
+    # (Parakeet re-decoding a window), "confucius" (llama-server) or
+    # "transcribe_cpp" (worker process).
+    kind: str = ""
+    encoder: str = ""   # sherpa-onnx engines: model files
+    decoder: str = ""
+    joiner: str = ""
+    tokens: str = ""
     num_threads: int = 4
     sample_rate: int = 16000
     # Endpoint rules (seconds of trailing silence that finalize a segment)
@@ -24,117 +25,77 @@ class AsrConfig:
     rule2_min_trailing_silence: float = 0.9   # silence after some decoded text
     rule3_min_utterance_length: float = 18.0  # hard cap on utterance length
     # kind="confucius" (llama-server backed): registry keys of the text GGUF
-    # and the audio projector, forced language, server port.
+    # and the audio projector, forced language; the app starts its own server
+    # on a random port (bootstrap.ensure_server). kind="transcribe_cpp": the
+    # model's registry key and language (asr_transcribe, a worker process).
     model_key: str = ""
     mmproj_key: str = ""
     language: str = ""
-    server_port: int = 8091
 
 
-# Chinese-dominant bilingual model: use for zh->en and mixed/auto mode.
-ASR_BILINGUAL = AsrConfig()
-
-# Dedicated English model: much better English accuracy and endpointing.
-ASR_ENGLISH = AsrConfig(
-    kind="zipformer",
-    encoder=str(ASR_EN_MODEL_DIR / "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"),
-    decoder=str(ASR_EN_MODEL_DIR / "decoder-epoch-99-avg-1-chunk-16-left-128.onnx"),
-    joiner=str(ASR_EN_MODEL_DIR / "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx"),
-    tokens=str(ASR_EN_MODEL_DIR / "tokens.txt"),
-)
-
-
-def _nemo_en(dirname: str) -> AsrConfig:
+def _sherpa(dirname: str, kind: str, suffix: str = "") -> AsrConfig:
     d = MODELS_DIR / dirname
     return AsrConfig(
-        kind="nemo_transducer",
-        encoder=str(d / "encoder.onnx"),
-        decoder=str(d / "decoder.onnx"),
-        joiner=str(d / "joiner.onnx"),
+        kind=kind,
+        encoder=str(d / f"encoder{suffix}.onnx"),
+        decoder=str(d / f"decoder{suffix}.onnx"),
+        joiner=str(d / f"joiner{suffix}.onnx"),
         tokens=str(d / "tokens.txt"),
     )
 
 
-def _nemotron(dirname: str) -> AsrConfig:
-    d = MODELS_DIR / dirname
-    return AsrConfig(
-        kind="nemo_transducer",
-        encoder=str(d / "encoder.int8.onnx"),
-        decoder=str(d / "decoder.int8.onnx"),
-        joiner=str(d / "joiner.int8.onnx"),
-        tokens=str(d / "tokens.txt"),
-    )
-
-
-# Candidate English streaming models, selectable in the GUI for comparison.
-# nemotron-3.5 (2026-06) adds punctuation + capitalization; suffix = chunk
-# size (latency vs accuracy). nemo-* are the 2023 FastConformer generation.
+# English recognizers, selectable in the GUI settings. Engines measured worse
+# (zipformer-2023, nemo-480/1040ms, nemotron-3.5, whisper-semi, Parakeet fp32)
+# and the zh/en bilingual paraformer were removed on 2026-12-15; their
+# benchmarks are in README and git history.
 EN_ASR_MODELS: dict[str, AsrConfig] = {
-    "zipformer-2023": ASR_ENGLISH,
-    "nemo-80ms": _nemo_en("sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-80ms"),
-    "nemo-480ms": _nemo_en("sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-480ms"),
-    "nemo-1040ms": _nemo_en("sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-1040ms"),
-    # nemotron 80ms/160ms tiers excluded: RTF 0.4-0.9 on CPU with the worst
-    # accuracy of all candidates (bench 2026-07-18) — small chunks ruin both.
-    "nemotron3.5-320ms": _nemotron("sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-320ms-int8-2026-06-11"),
-    "nemotron3.5-560ms": _nemotron("sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11"),
-    "nemotron3.5-1120ms": _nemotron("sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-1120ms-int8-2026-06-11"),
-    # Semi-streaming: offline Parakeet re-decoding a rolling window. Highest
-    # accuracy (it's our benchmark pseudo-reference model); partials arrive
-    # as whole-sentence revisions instead of word-by-word growth.
-    "parakeet-semi": AsrConfig(
-        kind="offline_transducer",
-        encoder=str(MODELS_DIR / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" / "encoder.int8.onnx"),
-        decoder=str(MODELS_DIR / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" / "decoder.int8.onnx"),
-        joiner=str(MODELS_DIR / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" / "joiner.int8.onnx"),
-        tokens=str(MODELS_DIR / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" / "tokens.txt"),
-    ),
-    # Same model, fp32 export (registry: sherpa-parakeet-tdt-0.6b-fp32).
-    # Tested 2026-09-26 as a fix for int8's empty outputs on some waveforms:
-    # it is not one (5/10 still empty) and ~60% slower; kept for
-    # bench_confucius.py --parakeet-engine. The rescue cascade in asr_semi.py
-    # is the actual fix.
-    "parakeet-semi-fp32": AsrConfig(
-        kind="offline_transducer",
-        encoder=str(MODELS_DIR / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3" / "encoder.onnx"),
-        decoder=str(MODELS_DIR / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3" / "decoder.onnx"),
-        joiner=str(MODELS_DIR / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3" / "joiner.onnx"),
-        tokens=str(MODELS_DIR / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3" / "tokens.txt"),
-    ),
-    # Semi-streaming with faster-whisper: cleaned-up output (names, numerals,
-    # no disfluencies) at ~5x Parakeet's compute. encoder = whisper model name.
-    "whisper-semi": AsrConfig(kind="whisper", encoder="large-v3-turbo", decoder="", tokens=""),
+    # Live partial line (preview engine, CPU): word-by-word, 80 ms chunks.
+    "nemo-80ms": _sherpa("sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-80ms", "nemo_transducer"),
+    # Semi-streaming: offline Parakeet re-decoding a rolling window. The CPU
+    # fallback for finals (no NVIDIA GPU), and TechBridge's packaged engine.
+    "parakeet-semi": _sherpa("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "offline_transducer", ".int8"),
     # Youdao Confucius4-R2T2 over llama-server (GPU): best accuracy of every
     # engine on human-truth meeting/call speech (bench 2026-09-26: ALL 9.4%
     # vs 12.1% for the Parakeet production lane), punctuated + cased output,
     # append-only streaming partials, ~0.2 s per final. Q8_0 == f16 quality.
     "confucius": AsrConfig(
         kind="confucius",
-        encoder="", decoder="", tokens="",
         model_key="confucius4-r2t2-q8_0-gguf",
         mmproj_key="confucius4-r2t2-mmproj-gguf",
         language="English",
     ),
+    # Cohere Transcribe 2 (2B, Q8_0) on transcribe.cpp in a worker process, GPU
+    # (Vulkan). Bench 2026-12-15: 7.8 % WER vs Confucius 9.6 % on the same 320
+    # human-transcribed clips, 7.9 % vs 13.1 % on meetings; faster per final.
+    # Optional until it has run live (docs/experiments/2026-12-15-new-models.md).
+    "cohere-2b": AsrConfig(
+        kind="transcribe_cpp",
+        model_key="cohere-transcribe-2.0-q8_0-gguf",
+        language="en",
+    ),
 }
+
+
+# Local LLMs offered in the GUI (registry keys); only the installed ones are listed.
+LLM_MODELS = (
+    "qwen3-4b-instruct-gguf", "qwen3-1.7b-gguf", "qwen3-8b-gguf", "qwen3-14b-gguf",
+    "hy-mt1.5-7b-gguf", "hy-mt2-1.8b-gguf", "hy-mt3-1.8b-gguf",
+)
 
 
 @dataclass(frozen=True)
 class TranslatorConfig:
-    base_url: str = "http://127.0.0.1:11434"
+    # Registry key of a GGUF run on our own llama-server (bootstrap.ensure_llm).
     # bench_translate.py verdict: best quality/size/speed balance; fixes ASR
-    # errors (clod->Claude). qwen3:14b = higher quality; hy-mt2 1.8b = low-RAM.
-    model: str = "qwen3:4b-instruct"
-    # Optional per-direction overrides; empty string = use `model`.
-    model_zh2en: str = ""
-    model_en2zh: str = ""
+    # errors (clod->Claude). qwen3-14b-gguf = higher quality; hy-mt2-1.8b-gguf
+    # = low memory.
+    model: str = "qwen3-4b-instruct-gguf"
     # Speculative (provisional) translation of unfinished partials. Empty
     # string = use `model`. Point this at a smaller model (e.g.
-    # "kaelri/hy-mt2:1.8b-q8_0") for a two-tier draft+final setup.
+    # "hy-mt2-1.8b-gguf"; it gets its own server) for a two-tier draft+final setup.
     spec_model: str = ""
     temperature: float = 0.2
     timeout_s: float = 30.0
-    keep_alive: str = "30m"
-    history_size: int = 4  # previous segment pairs kept as context (OllamaTranslator)
     # DialogueInterpreter window: speaker-labelled turns from BOTH sides,
     # bounded by turn count and total characters (a cheap token budget).
     history_turns: int = 8
@@ -145,9 +106,9 @@ class TranslatorConfig:
 class AssistantConfig:
     """Meeting-assistant mode: intent analysis + reply-direction hints."""
 
-    # Empty string = follow the translator model (already warm in Ollama, so
+    # Empty string = follow the translator model (already loaded, so
     # the assistant adds no extra model load). Point at a larger model (e.g.
-    # "qwen3:14b") for sharper intent reading if you have the VRAM.
+    # "qwen3-14b-gguf") for sharper intent reading if you have the VRAM.
     model: str = ""
     # The participant's name(s) as others say it in the meeting (e.g.
     # "Ximing"). Lets the assistant tell "a question for you" apart from "a
@@ -160,6 +121,28 @@ class AssistantConfig:
     timeout_s: float = 60.0
     context_segments: int = 12  # rolling transcript window given as context
     min_chars: int = 12         # skip segments too short to carry intent
+
+
+@dataclass(frozen=True)
+class InterviewConfig:
+    """Interview mode: answer the other side's questions directly from the experience
+    files (ekb/experience/*.md + recent dialogue -> model). No retrieval or validator;
+    the reader judges the answer, helped by the Chinese note under it."""
+
+    # "gemini-3.5-flash" (~1.6 s to first word, explicit prefix cache) or
+    # "deepseek-flash" (~0.9 s to first word, automatic prefix cache, thinking off).
+    model: str = "deepseek-flash"
+    # Optional file with the job description / company for this interview; goes into
+    # the cached prefix so the model leans towards the relevant experiences.
+    session_file: str = ""
+    # Local model (registry key) that decides "is this a question for me" with a single
+    # YES/NO token; "" = the translator model, which is already resident.
+    judge_model: str = ""
+    # The judge returns 1.0 / 0.0; kept as a threshold so a probabilistic judge
+    # can be swapped in without touching the lane.
+    question_min_p: float = 0.6
+    min_chars: int = 15         # too short to be an interview question
+    context_segments: int = 6   # recent other-side turns shown to the question detector
 
 
 @dataclass(frozen=True)
@@ -181,12 +164,9 @@ class TtsConfig:
 
 @dataclass(frozen=True)
 class AppConfig:
-    # "auto" = bilingual ASR + per-segment direction detection;
-    # "zh" = Chinese source (bilingual ASR), always translate to English;
-    # "en" = English source (dedicated en ASR), always translate to Chinese.
-    # NOTE: currently focused on en->zh only; auto/zh are parked until the
-    # en->zh path is fully tuned (see README).
-    lang_mode: str = "en"
+    # The other side speaks English and is translated into Chinese (the
+    # zh->en and auto-direction modes were removed on 2026-12-15). The mic
+    # lane still detects its language per sentence: Chinese -> English.
     # Default (2026-09-26): Confucius4-R2T2 finals over llama-server (GPU;
     # beat the Parakeet lane on every human-truth subset) + nemo-80ms fast
     # preview + speculative LLM translation. CPU fallback: parakeet-semi.
@@ -195,10 +175,15 @@ class AppConfig:
     # word feel) while en_asr_model produces the accurate finals that feed
     # translation. Empty string disables the preview engine.
     en_asr_fast_model: str = "nemo-80ms"
-    asr: AsrConfig = field(default_factory=AsrConfig)
     translator: TranslatorConfig = field(default_factory=TranslatorConfig)
     assistant: AssistantConfig = field(default_factory=AssistantConfig)
+    interview: InterviewConfig = field(default_factory=InterviewConfig)
     tts: TtsConfig = field(default_factory=TtsConfig)
+    # Interview mode: each finalized question from the other side is answered
+    # by a cloud model from the experience files (ekb/experience/*.md, via
+    # ekb.runtime.direct) and shown in the answer panel. Off by default: it is
+    # a different situation from a meeting, and it sends text to the cloud.
+    enable_interview: bool = False
     # Meeting-assistant mode: per finalized segment, explain the speaker's
     # intent in Chinese and suggest reply directions when a response is
     # expected. Runs alongside translation (same LLM by default).
@@ -238,3 +223,8 @@ class AppConfig:
     # translations, assistant verdicts, status), one file per start() under
     # <project>/<dir>/meeting-<start time>.log. "" disables it.
     meeting_log_dir: str = "logs"
+    # Stop by itself when the other side has said nothing for this long: the
+    # call is over and the app was left running (it once went on for 27
+    # minutes, transcribing videos into the log). Only the other side counts:
+    # the mic also hears the room. 0 disables it.
+    idle_stop_min: float = 10.0

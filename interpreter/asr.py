@@ -1,4 +1,4 @@
-"""Streaming bilingual (zh/en) ASR built on sherpa-onnx online paraformer."""
+"""ASR events, the engine factory, and the sherpa-onnx streaming engine (the preview line)."""
 from dataclasses import dataclass
 
 import numpy as np
@@ -13,21 +13,36 @@ class AsrEvent:
     is_final: bool
 
 
+LOOP_MIN_UNITS = 20       # shorter text is never called a loop ("No, no, no.")
+LOOP_MAX_DISTINCT = 0.25  # share of distinct words (characters, for Chinese)
+
+
+def looks_like_loop(text: str) -> bool:
+    """A decoder stuck repeating itself: many words, few of them different.
+    Seen live: 320 words with only 4 distinct ones. Normal speech, even a
+    rambling one, stays far above a quarter of distinct words."""
+    words = text.lower().split()
+    units = words if len(words) >= 3 else [c for c in text if not c.isspace()]
+    return len(units) >= LOOP_MIN_UNITS and len(set(units)) <= len(units) * LOOP_MAX_DISTINCT
+
+
 def create_asr(cfg: AsrConfig):
-    """Factory: streaming transducer/paraformer, or semi-streaming offline."""
+    """Factory: one of the engines in config.EN_ASR_MODELS."""
     if cfg.kind == "offline_transducer":
         from .asr_semi import SemiStreamingAsr  # avoid import cycle
 
         return SemiStreamingAsr(cfg)
-    if cfg.kind == "whisper":
-        from .asr_semi import WhisperSemiAsr
-
-        return WhisperSemiAsr(cfg)
     if cfg.kind == "confucius":
         from .asr_confucius import ConfuciusAsr
 
         return ConfuciusAsr(cfg)
-    return StreamingAsr(cfg)
+    if cfg.kind == "transcribe_cpp":
+        from .asr_transcribe import TranscribeCppAsr
+
+        return TranscribeCppAsr(cfg)
+    if cfg.kind == "nemo_transducer":
+        return StreamingAsr(cfg)
+    raise ValueError(f"unknown ASR engine kind {cfg.kind!r}")
 
 
 class StreamingAsr:
@@ -45,16 +60,10 @@ class StreamingAsr:
             rule2_min_trailing_silence=cfg.rule2_min_trailing_silence,
             rule3_min_utterance_length=cfg.rule3_min_utterance_length,
         )
-        if cfg.kind in ("zipformer", "nemo_transducer"):
-            self._recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
-                encoder=cfg.encoder, decoder=cfg.decoder, joiner=cfg.joiner,
-                model_type="nemo_transducer" if cfg.kind == "nemo_transducer" else "",
-                **common,
-            )
-        else:
-            self._recognizer = sherpa_onnx.OnlineRecognizer.from_paraformer(
-                encoder=cfg.encoder, decoder=cfg.decoder, **common
-            )
+        self._recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
+            encoder=cfg.encoder, decoder=cfg.decoder, joiner=cfg.joiner,
+            model_type="nemo_transducer", **common,
+        )
         self._stream = self._recognizer.create_stream()
         self._last_partial = ""
 
@@ -71,8 +80,6 @@ class StreamingAsr:
             self._recognizer.decode_stream(self._stream)
 
         text = self._recognizer.get_result(self._stream).strip()
-        if text.isupper():  # en zipformer emits ALL CAPS; normalize it
-            text = text.lower()
         if self._recognizer.is_endpoint(self._stream):
             # Only reset when something was decoded. Resetting an empty stream
             # (rule1 fires every 2.4s during silence) discards buffered but
